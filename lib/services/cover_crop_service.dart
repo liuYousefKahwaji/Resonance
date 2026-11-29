@@ -1,43 +1,55 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
-import 'package:flutter/foundation.dart';
-import 'package:image/image.dart' as image;
 
-/// Crop coordinates are fractions of the oriented image, independent of preview size.
-typedef CoverCropRequest = ({Uint8List bytes, double left, double top, double width, double height});
-
-Future<ui.Size> coverPreviewSize(Uint8List bytes) async {
-  final codec = await ui.instantiateImageCodec(bytes, targetWidth: 1536, allowUpscaling: false);
+/// Decode once so the preview and export share the same supported formats,
+/// dimensions and orientation. Resizing only the longer edge preserves shape.
+Future<ui.Image> decodeCoverImage(Uint8List bytes, {int maxSize = 3072}) async {
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
   try {
-    final frame = await codec.getNextFrame();
+    final descriptor = await ui.ImageDescriptor.encoded(buffer);
     try {
-      return ui.Size(frame.image.width.toDouble(), frame.image.height.toDouble());
+      final codec = await descriptor.instantiateCodec(
+        targetWidth: descriptor.width >= descriptor.height && descriptor.width > maxSize ? maxSize : null,
+        targetHeight: descriptor.height > descriptor.width && descriptor.height > maxSize ? maxSize : null,
+      );
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
     } finally {
-      frame.image.dispose();
+      descriptor.dispose();
     }
   } finally {
-    codec.dispose();
+    buffer.dispose();
   }
 }
 
-Future<Uint8List> cropCover(CoverCropRequest request) => compute(renderCoverCrop, request);
-
-@visibleForTesting
-Uint8List renderCoverCrop(CoverCropRequest request) {
-  image.Image? decoded;
+/// [left], [top], and [width] are fractions in the decoded preview.
+Future<Uint8List> cropCover(ui.Image image, {required double left, required double top, required double width}) async {
+  final side = (width * image.width).round().clamp(1, math.min(image.width, image.height)).toInt();
+  final x = (left * image.width).round().clamp(0, image.width - side);
+  final y = (top * image.height).round().clamp(0, image.height - side);
+  final outputSize = math.min(side, 1024);
+  final recorder = ui.PictureRecorder();
+  ui.Canvas(recorder).drawImageRect(
+    image,
+    ui.Rect.fromLTWH(x.toDouble(), y.toDouble(), side.toDouble(), side.toDouble()),
+    ui.Rect.fromLTWH(0, 0, outputSize.toDouble(), outputSize.toDouble()),
+    ui.Paint()..filterQuality = ui.FilterQuality.medium,
+  );
+  final picture = recorder.endRecording();
   try {
-    decoded = image.decodeImage(request.bytes);
-  } catch (_) {
-    throw const FormatException('Could not read this image');
+    final cropped = await picture.toImage(outputSize, outputSize);
+    try {
+      final bytes = await cropped.toByteData(format: ui.ImageByteFormat.png);
+      if (bytes == null) throw StateError('Could not encode cropped cover');
+      return bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes);
+    } finally {
+      cropped.dispose();
+    }
+  } finally {
+    picture.dispose();
   }
-  if (decoded == null) throw const FormatException('Could not read this image');
-  final oriented = image.bakeOrientation(decoded);
-  final x = (request.left * oriented.width).round().clamp(0, oriented.width - 1);
-  final y = (request.top * oriented.height).round().clamp(0, oriented.height - 1);
-  // A square crop is measured in source pixels, never stretched to fit.
-  final side = (request.width * oriented.width).round().clamp(1, (oriented.width - x).clamp(1, oriented.height - y));
-  var cropped = image.copyCrop(oriented, x: x, y: y, width: side, height: side);
-  if (side > 1024) {
-    cropped = image.copyResize(cropped, width: 1024, height: 1024, interpolation: image.Interpolation.cubic);
-  }
-  return Uint8List.fromList(image.encodePng(cropped));
 }

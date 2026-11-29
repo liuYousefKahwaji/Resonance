@@ -35,30 +35,60 @@ class _PlaybackSettingsDialog extends StatefulWidget {
 }
 
 class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
-  late double speed;
-  late double pitch;
   bool changingScope = false;
-
-  @override
-  void initState() {
-    super.initState();
-    speed = widget.handler.speedNotifier.value;
-    pitch = widget.handler.pitchNotifier.value;
-  }
+  bool changingPreset = false;
 
   Future<void> _setScope(PlaybackSettingsScope scope) async {
     if (changingScope || scope == widget.handler.playbackSettingsScopeNotifier.value) return;
     setState(() => changingScope = true);
     try {
       await widget.handler.setPlaybackSettingsScope(scope);
-      if (!mounted) return;
-      setState(() {
-        speed = widget.handler.speedNotifier.value;
-        pitch = widget.handler.pitchNotifier.value;
-      });
     } finally {
       if (mounted) setState(() => changingScope = false);
     }
+  }
+
+  Future<void> _setPreset(PlaybackRatePreset? preset) async {
+    if (preset == null || changingPreset) return;
+    setState(() => changingPreset = true);
+    try {
+      await widget.handler.setPlaybackRatePreset(preset);
+    } finally {
+      if (mounted) setState(() => changingPreset = false);
+    }
+  }
+
+  Widget _rateSlider({
+    required String label,
+    required Key key,
+    required double value,
+    required bool locked,
+    required ValueChanged<double>? onChanged,
+  }) {
+    final theme = Theme.of(context);
+    final number = '${value.toStringAsFixed(locked ? 2 : 1)}x';
+    final style = TextStyle(fontWeight: FontWeight.bold, color: locked ? theme.colorScheme.onSurfaceVariant : null);
+    return Row(
+      children: [
+        Text(label, style: style),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Semantics(
+            label: label,
+            child: Slider(
+              key: key,
+              value: value.clamp(0.5, 2.0),
+              min: 0.5,
+              max: 2.0,
+              divisions: locked ? null : 15,
+              label: number,
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+        Text(number, style: style, textDirection: TextDirection.ltr),
+      ],
+    );
   }
 
   @override
@@ -97,7 +127,9 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
                         ),
                       ],
                       selected: {scope},
-                      onSelectionChanged: changingScope ? null : (selection) => _setScope(selection.first),
+                      onSelectionChanged: changingScope || changingPreset
+                          ? null
+                          : (selection) => _setScope(selection.first),
                     ),
                     const SizedBox(height: 7),
                     AnimatedSwitcher(
@@ -113,53 +145,67 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
                   ],
                 ),
               ),
-              const SizedBox(height: 22),
-              // Speed control
-              Row(
-                children: [
-                  Text(context.tr("Speed"), style: TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Slider(
-                      value: speed,
-                      min: 0.5,
-                      max: 2.0,
-                      divisions: 15,
-                      label: speed.toStringAsFixed(1),
-                      onChanged: (newSpeed) {
-                        setState(() {
-                          speed = newSpeed;
-                        });
-                        widget.handler.setSpeed(newSpeed);
-                      },
-                    ),
-                  ),
-                  Text('${speed.toStringAsFixed(1)}x', style: const TextStyle(fontWeight: FontWeight.bold)),
-                ],
-              ),
-              const SizedBox(height: 20),
-              // Pitch control
-              Row(
-                children: [
-                  Text(context.tr("Pitch"), style: TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Slider(
-                      value: pitch,
-                      min: 0.5,
-                      max: 2.0,
-                      divisions: 15,
-                      label: pitch.toStringAsFixed(1),
-                      onChanged: (newPitch) {
-                        setState(() {
-                          pitch = newPitch;
-                        });
-                        widget.handler.setPitch(newPitch);
-                      },
-                    ),
-                  ),
-                  Text('${pitch.toStringAsFixed(1)}x', style: const TextStyle(fontWeight: FontWeight.bold)),
-                ],
+              const SizedBox(height: 18),
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  widget.handler.playbackRatePresetNotifier,
+                  widget.handler.speedNotifier,
+                  widget.handler.pitchNotifier,
+                ]),
+                builder: (context, _) {
+                  final handler = widget.handler;
+                  final preset = handler.playbackRatePresetNotifier.value;
+                  final locked = preset != PlaybackRatePreset.manual;
+                  final busy = changingScope || changingPreset;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      InputDecorator(
+                        decoration: InputDecoration(labelText: context.tr('Speed and pitch preset')),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<PlaybackRatePreset>(
+                            key: const Key('playback-rate-preset'),
+                            isDense: true,
+                            isExpanded: true,
+                            value: preset,
+                            onChanged: busy ? null : _setPreset,
+                            items: [
+                              for (final (value, name) in const [
+                                (PlaybackRatePreset.manual, 'Manual'),
+                                (PlaybackRatePreset.nightcore, 'Nightcore'),
+                                (PlaybackRatePreset.daycore, 'Daycore'),
+                              ])
+                                DropdownMenuItem(value: value, child: Text(context.tr(name))),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (locked)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            context.tr('This preset links and locks speed and pitch.'),
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                      const SizedBox(height: 8),
+                      _rateSlider(
+                        label: context.tr('Speed'),
+                        key: const Key('playback-speed-slider'),
+                        value: handler.speedNotifier.value,
+                        locked: locked,
+                        onChanged: locked || busy ? null : handler.setSpeed,
+                      ),
+                      _rateSlider(
+                        label: context.tr('Pitch'),
+                        key: const Key('playback-pitch-slider'),
+                        value: handler.pitchNotifier.value,
+                        locked: locked,
+                        onChanged: locked || busy ? null : handler.setPitch,
+                      ),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 20),
               StreamBuilder<MediaItem?>(
@@ -258,14 +304,12 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () async {
-            setState(() {
-              speed = 1.0;
-              pitch = 1.0;
-            });
-            await widget.handler.resetPlaybackAdjustments();
-            await widget.handler.setTrackVolumePercent(0);
-          },
+          onPressed: changingScope || changingPreset
+              ? null
+              : () async {
+                  await widget.handler.resetPlaybackAdjustments();
+                  await widget.handler.setTrackVolumePercent(0);
+                },
           child: Text(context.tr("Reset")),
         ),
         TextButton(onPressed: () => Navigator.pop(context), child: Text(context.tr("Close"))),

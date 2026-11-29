@@ -160,7 +160,7 @@ class ResonanceDialog extends AlertDialog {
     final desktop = theme.copyWith(
       visualDensity: VisualDensity.compact,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      textTheme: theme.textTheme.apply(fontFamily: 'Segoe UI'),
+      textTheme: theme.extension<ViceCityTheme>() == null ? theme.textTheme.apply(fontFamily: 'Segoe UI') : null,
       inputDecorationTheme: theme.inputDecorationTheme.copyWith(
         contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         border: OutlineInputBorder(

@@ -551,6 +551,8 @@ class _Handler extends Fake implements PlayerHandler {
   @override
   final pitchNotifier = ValueNotifier<double>(1);
   @override
+  final playbackRatePresetNotifier = ValueNotifier(PlaybackRatePreset.manual);
+  @override
   final equalizerNotifier = ValueNotifier(EqualizerSettings.flat);
   @override
   final trackVolumePercentNotifier = ValueNotifier<double>(0);
@@ -619,6 +621,7 @@ class _Handler extends Fake implements PlayerHandler {
     activeQueueSurface.dispose();
     speedNotifier.dispose();
     pitchNotifier.dispose();
+    playbackRatePresetNotifier.dispose();
     equalizerNotifier.dispose();
     trackVolumePercentNotifier.dispose();
     playbackSettingsScopeNotifier.dispose();

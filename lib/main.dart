@@ -7,7 +7,6 @@ import 'dart:async';
 import 'package:resonance/widgets/library/modern_music_shell.dart';
 import 'package:resonance/widgets/player/compact_player.dart';
 import 'package:resonance/widgets/player/cinematic_intro.dart';
-import 'package:resonance/widgets/player/vice_city_intro.dart';
 import 'package:resonance/widgets/library/playlist_sort_dialog.dart';
 import 'package:resonance/widgets/library/favorite_tracks_button.dart';
 import 'dart:io';
@@ -1696,7 +1695,13 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
             builder: (nestedContext) {
               final viceCity = themeProvider.themeStyle == ResonanceThemeStyle.viceCity;
               if (_showIntro && !themeProvider.cinematicIntro) {
-                return _IntroOverlay(viceCity: viceCity, onDismiss: () => unawaited(_dismissIntro()));
+                return viceCity
+                    ? CinematicIntro(
+                        position: _introPosition,
+                        onDismiss: () => unawaited(_dismissIntro()),
+                        viceCity: true,
+                      )
+                    : _IntroOverlay(onDismiss: () => unawaited(_dismissIntro()));
               }
               final content = _showOnboarding
                   ? OnboardingScreen(
@@ -3047,9 +3052,8 @@ EncodedPlaylistTransfer _encodeTransferManifest(Map<String, dynamic> json) {
 
 class _IntroOverlay extends StatefulWidget {
   final VoidCallback onDismiss;
-  final bool viceCity;
 
-  const _IntroOverlay({required this.onDismiss, required this.viceCity});
+  const _IntroOverlay({required this.onDismiss});
 
   @override
   State<_IntroOverlay> createState() => _IntroOverlayState();
@@ -3088,30 +3092,19 @@ class _IntroOverlayState extends State<_IntroOverlay> with SingleTickerProviderS
           return Opacity(
             opacity: reduceMotion ? 1 : exit,
             child: Container(
-              decoration: widget.viceCity
-                  ? null
-                  : BoxDecoration(
-                      gradient: RadialGradient(
-                        center: const Alignment(0, -0.08),
-                        radius: 1.08,
-                        colors: [
-                          Color.lerp(const Color(0xFF15121D), primary, 0.09)!,
-                          const Color(0xFF07070B),
-                          Colors.black,
-                        ],
-                      ),
-                    ),
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(0, -0.08),
+                  radius: 1.08,
+                  colors: [Color.lerp(const Color(0xFF15121D), primary, 0.09)!, const Color(0xFF07070B), Colors.black],
+                ),
+              ),
               child: Stack(
                 alignment: Alignment.center,
                 children: [
-                  if (widget.viceCity)
-                    Positioned.fill(child: ViceCityIntroBackdrop(clock: _controller))
-                  else
-                    Positioned.fill(child: CustomPaint(painter: _ResonancePainter(progress, primary, reduceMotion))),
+                  Positioned.fill(child: CustomPaint(painter: _ResonancePainter(progress, primary, reduceMotion))),
                   Align(
-                    alignment: widget.viceCity && ViceCityIntroBackdrop.isPortrait(context)
-                        ? const Alignment(0, -.45)
-                        : Alignment.center,
+                    alignment: Alignment.center,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -3147,21 +3140,16 @@ class _IntroOverlayState extends State<_IntroOverlay> with SingleTickerProviderS
                               opacity: wordReveal,
                               child: Transform.translate(
                                 offset: Offset(0, 10 * (1 - wordReveal)),
-                                child: widget.viceCity
-                                    ? Semantics(
-                                        label: context.tr('Resonance'),
-                                        child: const ViceCityIntroWordmark(width: 220),
-                                      )
-                                    : Text(
-                                        context.tr("RESONANCE"),
-                                        style: TextStyle(
-                                          color: Color(0xFFF4F1FA),
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: AppStrings.of(context).locale.languageCode == 'ar' ? 0 : 6.2,
-                                          decoration: TextDecoration.none,
-                                        ),
-                                      ),
+                                child: Text(
+                                  context.tr("RESONANCE"),
+                                  style: TextStyle(
+                                    color: Color(0xFFF4F1FA),
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: AppStrings.of(context).locale.languageCode == 'ar' ? 0 : 6.2,
+                                    decoration: TextDecoration.none,
+                                  ),
+                                ),
                               ),
                             ),
                           ),

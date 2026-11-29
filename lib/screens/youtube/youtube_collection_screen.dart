@@ -390,11 +390,9 @@ class _CollectionArtwork extends StatelessWidget {
           ? fallback
           : cover
           ? ProgressiveNetworkArtwork(url: imageUrl, fallback: fallback, lowCacheSize: 360, highCacheSize: 800)
-          : Image.network(
-              imageUrl,
+          : Image(
+              image: ResizeImage(NetworkImage(imageUrl), width: 120, height: 120, policy: ResizeImagePolicy.fit),
               fit: BoxFit.cover,
-              cacheWidth: 120,
-              cacheHeight: 120,
               errorBuilder: (_, __, ___) => fallback,
             ),
     );

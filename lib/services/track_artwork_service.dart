@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 import 'package:crypto/crypto.dart';
 import 'dart:convert';
 import 'package:metadata_god/metadata_god.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'cover_crop_service.dart';
 import 'metadata_cache_service.dart';
 import 'track_source_repository.dart';
 
@@ -32,6 +32,7 @@ class TrackArtworkService {
 
   String _preference(String path) => 'track_artwork_override_${_key(path)}';
   String _originalPreference(String path) => 'track_artwork_original_${_key(path)}';
+  String _repairPreference(String path) => 'track_artwork_repair_${_key(path)}';
 
   static void notifyChanged(String path) {
     _embedded.remove(path);
@@ -48,8 +49,10 @@ class TrackArtworkService {
   }
 
   Future<bool> hasOverride(String path) async {
-    final value = (await SharedPreferences.getInstance()).getString(_preference(path));
-    return value != null && value != 'original';
+    final prefs = await SharedPreferences.getInstance();
+    final value = prefs.getString(_preference(path));
+    if (value != null) return value != 'original';
+    return prefs.containsKey(_repairPreference(path)) && await resolveOriginal(path, allowRemote: false) == null;
   }
 
   /// Capture once, before native tag writes can add/replace an embedded picture.
@@ -93,10 +96,8 @@ class TrackArtworkService {
     final override = ignoreOverride ? null : prefs.getString(_preference(path));
     if (override == 'none') return null;
     if (override == 'original') return resolveOriginal(path, allowRemote: allowRemote);
-    if (override != null) {
-      final uri = Uri.tryParse(override);
-      if (uri?.scheme == 'file' && await File.fromUri(uri!).exists()) return uri;
-    }
+    final custom = await _storedCover(override);
+    if (custom != null) return custom;
     final stat = await source.stat();
     final stamp = '${stat.modified.microsecondsSinceEpoch}:${stat.size}';
     final entry = _embedded[path];
@@ -104,7 +105,7 @@ class TrackArtworkService {
     if (entry?.stamp != stamp) {
       try {
         final bytes = await (readEmbedded?.call(path) ?? _readEmbedded(path));
-        if (bytes != null && bytes.isNotEmpty) embedded = (await _store(bytes)).uri;
+        if (bytes != null && await _isDecodable(bytes)) embedded = (await _store(bytes)).uri;
       } catch (_) {
         /* Some original containers have no supported tag reader. */
       }
@@ -116,7 +117,12 @@ class TrackArtworkService {
       if (_embedded.length >= 80) _embedded.remove(_embedded.keys.first);
       _embedded[path] = (stamp: stamp, uri: embedded);
     }
-    if (embedded != null || !allowRemote) return embedded;
+    if (embedded != null) return embedded;
+    if (!ignoreOverride) {
+      final generated = await _storedCover(prefs.getString(_repairPreference(path)));
+      if (generated != null) return generated;
+    }
+    if (!allowRemote) return null;
     final cached = await MetadataCacheService.get(path);
     if (cached?.artworkUrl?.isNotEmpty == true) return Uri.tryParse(cached!.artworkUrl!);
     final sourceRecord = await const TrackSourceRepository().getSourceForTrack(path);
@@ -128,14 +134,32 @@ class TrackArtworkService {
     return bytes == null ? null : Uint8List.fromList(bytes);
   }
 
-  Future<File> _store(Uint8List bytes) async {
+  Future<Uri?> _storedCover(String? value) async {
+    final uri = value == null ? null : Uri.tryParse(value);
+    return uri?.scheme == 'file' && await File.fromUri(uri!).exists() ? uri : null;
+  }
+
+  Future<bool> _isDecodable(Uint8List bytes) async {
+    if (bytes.isEmpty) return false;
+    try {
+      (await decodeCoverImage(bytes, maxSize: 64)).dispose();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<File> _store(Uint8List bytes, {bool verifyExisting = false}) async {
     final folder = directory ?? Directory(p.join((await getApplicationSupportDirectory()).path, 'track_artwork'));
     await folder.create(recursive: true);
-    final file = File(p.join(folder.path, '${sha256.convert(bytes)}.png'));
+    final digest = sha256.convert(bytes);
+    final file = File(p.join(folder.path, '$digest.png'));
     // Image decoders detect JPEG/PNG/WebP from bytes, irrespective of the suffix.
     return _writes.putIfAbsent(file.path, () async {
       try {
-        if (!await file.exists()) await file.writeAsBytes(bytes, flush: true);
+        if (!await file.exists() || (verifyExisting && sha256.convert(await file.readAsBytes()) != digest)) {
+          await file.writeAsBytes(bytes, flush: true);
+        }
         return file;
       } finally {
         _writes.remove(file.path);
@@ -150,40 +174,115 @@ class TrackArtworkService {
     notifyChanged(path);
   }
 
+  /// Shared by cover lookup and the local editor's remote cover fallback.
+  static Future<Uint8List> downloadCover(String url) async {
+    final uri = Uri.parse(url);
+    if (!uri.hasAuthority || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      throw const FormatException('Invalid cover URL');
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final request = await client.getUrl(uri);
+      request.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
+      final response = await request.close().timeout(const Duration(seconds: 10));
+      if (response.statusCode < 200 || response.statusCode >= 300) return Uint8List(0);
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(const Duration(seconds: 10))) {
+        if (bytes.length + chunk.length > 4 * 1024 * 1024) throw StateError('Cover image too large');
+        bytes.add(chunk);
+      }
+      return bytes.takeBytes();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<File?> _downloadArtwork(String url, Future<Uint8List> Function(String) download) async {
+    try {
+      final bytes = await download(url);
+      return await _isDecodable(bytes) ? await _store(bytes, verifyExisting: true) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<CoverRepairResult> _saveGeneratedCover(String path, File file, int revision) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.containsKey(_preference(path)) || revision != (_revisions[path] ?? 0)) {
+      return CoverRepairResult.unchanged;
+    }
+    // Separate from manual choices so another repair can update the same track.
+    if (!await prefs.setString(_repairPreference(path), file.uri.toString())) return CoverRepairResult.notFound;
+    notifyChanged(path);
+    return CoverRepairResult.updated;
+  }
+
+  /// Restore original artwork or recover a missing or unreadable source cover.
+  Future<CoverRepairResult> repairSourceCover(
+    String path, {
+    required Future<Uint8List> Function(String) download,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.containsKey(_preference(path))) return CoverRepairResult.unchanged;
+    final revision = _revisions[path] ?? 0;
+    final original = await _resolve(path, allowRemote: false, ignoreOverride: true);
+    final repairKey = _repairPreference(path);
+    if (original != null) {
+      if (!prefs.containsKey(repairKey) ||
+          prefs.containsKey(_preference(path)) ||
+          revision != (_revisions[path] ?? 0)) {
+        return CoverRepairResult.unchanged;
+      }
+      if (!await prefs.remove(repairKey)) return CoverRepairResult.notFound;
+      notifyChanged(path);
+      return CoverRepairResult.updated;
+    }
+
+    final generated = await _storedCover(prefs.getString(repairKey));
+    if (generated != null) {
+      try {
+        if (await _isDecodable(await File.fromUri(generated).readAsBytes())) return CoverRepairResult.unchanged;
+      } on FileSystemException {
+        // A missing or unreadable cache file can be recovered from its source.
+      }
+    }
+    final cached = (await MetadataCacheService.get(path))?.artworkUrl;
+    final source = await const TrackSourceRepository().getSourceForTrack(path);
+    final urls = {
+      if (cached != null && cached.isNotEmpty) cached,
+      if (source != null) TrackSourceRepository.thumbnailUrlFor(source.youtubeVideoId),
+    };
+    if (urls.isEmpty) return CoverRepairResult.unchanged;
+
+    for (final url in urls) {
+      final file = await _downloadArtwork(url, download);
+      if (file != null) return _saveGeneratedCover(path, file, revision);
+    }
+    return CoverRepairResult.notFound;
+  }
+
   Future<CoverRepairResult> fillMissingCover(
     String path, {
     required Future<Uint8List> Function(String) download,
     required Future<String?> Function() lookup,
   }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.containsKey(_preference(path))) return CoverRepairResult.unchanged;
+    final revision = _revisions[path] ?? 0;
     if (await resolve(path, allowRemote: false) != null) return CoverRepairResult.unchanged;
     final cached = await MetadataCacheService.get(path);
     final source = await const TrackSourceRepository().getSourceForTrack(path);
     final tried = <String>{};
-    Future<bool> attempt(String? url) async {
-      if (url == null || url.isEmpty || !tried.add(url)) return false;
-      try {
-        final bytes = await download(url);
-        if (bytes.isEmpty) return false;
-        // A 200 HTML error page or corrupt thumbnail is not a repaired cover.
-        final codec = await ui.instantiateImageCodec(bytes, targetWidth: 512, allowUpscaling: false);
-        try {
-          final frame = await codec.getNextFrame();
-          frame.image.dispose();
-        } finally {
-          codec.dispose();
-        }
-        await saveCover(path, bytes);
-        return true;
-      } catch (_) {
-        return false;
-      }
+    Future<CoverRepairResult?> attempt(String? url) async {
+      if (url == null || url.isEmpty || !tried.add(url)) return null;
+      final file = await _downloadArtwork(url, download);
+      return file == null ? null : _saveGeneratedCover(path, file, revision);
     }
 
-    if (await attempt(cached?.artworkUrl)) return CoverRepairResult.updated;
-    if (source != null && await attempt(TrackSourceRepository.thumbnailUrlFor(source.youtubeVideoId))) {
-      return CoverRepairResult.updated;
-    }
-    return await attempt(await lookup()) ? CoverRepairResult.updated : CoverRepairResult.notFound;
+    return await attempt(cached?.artworkUrl) ??
+        (source == null ? null : await attempt(TrackSourceRepository.thumbnailUrlFor(source.youtubeVideoId))) ??
+        await attempt(await lookup()) ??
+        CoverRepairResult.notFound;
   }
 
   /// Called only after a successful tag edit. A deliberate removal must not

@@ -44,6 +44,7 @@ void main() {
     chosen = png(0, 255);
     api.picture = Picture(mimeType: 'image/png', data: original);
     api.writes = 0;
+    api.rejectWrites = false;
     api.title = 'Song';
     messenger.setMockMethodCallHandler(paths, (_) async => folder.path);
     messenger.setMockMethodCallHandler(picker, (call) async {
@@ -132,7 +133,7 @@ void main() {
     await pick(tester);
     await save(tester);
     expect(api.writes, 1);
-    expect(api.picture.data, original, reason: 'The real plugin still reads the first embedded picture.');
+    expect(api.picture?.data, original, reason: 'The real plugin still reads the first embedded picture.');
 
     expect(await resolved(tester), chosen);
 
@@ -192,11 +193,63 @@ void main() {
     await flush(tester);
     await handler.dispose();
   });
+
+  testWidgets('an original download can crop a remote fallback even when its tags cannot be written', (tester) async {
+    api.picture = null;
+    api.rejectWrites = true;
+    final wide = Uint8List.fromList(image.encodePng(image.Image(width: 80, height: 40)));
+    final server = (await tester.runAsync(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        request.response.persistentConnection = false;
+        request.response.headers.contentType = ContentType('image', 'png');
+        request.response.add(wide);
+        await request.response.close();
+      });
+      return server;
+    }))!;
+    addTearDown(() => server.close(force: true));
+
+    var cached = false;
+    final caching = MetadataCacheService.set(
+      track.path,
+      'Song',
+      'Artist',
+      artworkUrl: 'http://127.0.0.1:${server.port}/cover.png',
+    ).then((_) => cached = true);
+    await waitFor(tester, () => cached);
+    await caching;
+    final handler = _Handler();
+    await HttpOverrides.runWithHttpOverrides(() async {
+      await mount(tester, handler);
+      await open(tester);
+      await tester.ensureVisible(find.text('Crop / zoom'));
+      await tester.tap(find.text('Crop / zoom'));
+      await waitFor(tester, () => find.byKey(const Key('cover-crop-zoom')).evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Use cover'));
+      await waitFor(tester, () => find.text('Crop cover').evaluate().isEmpty);
+      await save(tester);
+
+      final crop = image.decodePng((await resolved(tester))!)!;
+      expect((crop.width, crop.height), (40, 40));
+      expect(api.writes, 1);
+      expect(await tester.runAsync(track.readAsBytes), [0, 1, 2]);
+    }, _LoopbackHttpOverrides());
+    await tester.pumpWidget(const SizedBox());
+    // Let the metadata debounce expire in this fixture. The assertions above
+    // read the saved cover override directly, independent of metadata writes.
+    await tester.pump(const Duration(seconds: 1));
+    await handler.dispose();
+  });
 }
 
+class _LoopbackHttpOverrides extends HttpOverrides {}
+
 class _AppendingMetadataApi extends RustLibApi {
-  late Picture picture;
+  Picture? picture;
   int writes = 0;
+  bool rejectWrites = false;
   String title = 'Song';
   @override
   Future<void> crateApiApiInitApp() async {}
@@ -206,6 +259,7 @@ class _AppendingMetadataApi extends RustLibApi {
   @override
   Future<void> crateApiApiWriteMetadata({required String file, required Metadata metadata}) async {
     writes++;
+    if (rejectWrites) throw UnsupportedError('Tag writing is unavailable');
     title = metadata.title ?? title;
     // metadata_god appends a picture; its reader keeps returning the original.
   }

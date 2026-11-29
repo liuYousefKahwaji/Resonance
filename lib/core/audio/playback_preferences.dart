@@ -12,29 +12,61 @@ export 'playback_range.dart';
 
 enum PlaybackSettingsScope { global, perTrack }
 
+/// Speed and pitch follow the same playback rate, like speeding up or slowing
+/// down a recording. Manual values stay available when the preset is cleared.
+enum PlaybackRatePreset {
+  manual,
+  nightcore(1.25),
+  daycore(0.8);
+
+  const PlaybackRatePreset([this.rate]);
+  final double? rate;
+
+  static PlaybackRatePreset fromStorage(Object? value) =>
+      values.firstWhere((preset) => preset.name == value, orElse: () => manual);
+}
+
 @immutable
 class PlaybackAdjustments {
-  final double speed;
-  final double pitch;
+  final double manualSpeed;
+  final double manualPitch;
+  final PlaybackRatePreset ratePreset;
   final EqualizerSettings equalizer;
   final double volumePercent;
 
-  PlaybackAdjustments({this.speed = 1.0, this.pitch = 1.0, this.volumePercent = 0, EqualizerSettings? equalizer})
-    : equalizer = equalizer ?? EqualizerSettings.flat;
+  PlaybackAdjustments({
+    double speed = 1.0,
+    double pitch = 1.0,
+    this.ratePreset = PlaybackRatePreset.manual,
+    this.volumePercent = 0,
+    EqualizerSettings? equalizer,
+  }) : manualSpeed = speed,
+       manualPitch = pitch,
+       equalizer = equalizer ?? EqualizerSettings.flat;
+
+  double get speed => ratePreset.rate ?? manualSpeed;
+  double get pitch => ratePreset.rate ?? manualPitch;
 
   static final neutral = PlaybackAdjustments();
 
-  PlaybackAdjustments copyWith({double? speed, double? pitch, double? volumePercent, EqualizerSettings? equalizer}) =>
-      PlaybackAdjustments(
-        speed: speed ?? this.speed,
-        pitch: pitch ?? this.pitch,
-        equalizer: equalizer ?? this.equalizer,
-        volumePercent: volumePercent ?? this.volumePercent,
-      );
+  PlaybackAdjustments copyWith({
+    double? speed,
+    double? pitch,
+    PlaybackRatePreset? ratePreset,
+    double? volumePercent,
+    EqualizerSettings? equalizer,
+  }) => PlaybackAdjustments(
+    speed: speed ?? manualSpeed,
+    pitch: pitch ?? manualPitch,
+    ratePreset: ratePreset ?? this.ratePreset,
+    equalizer: equalizer ?? this.equalizer,
+    volumePercent: volumePercent ?? this.volumePercent,
+  );
 
   Map<String, Object?> toJson() => {
-    'speed': speed,
-    'pitch': pitch,
+    'speed': manualSpeed,
+    'pitch': manualPitch,
+    if (ratePreset != PlaybackRatePreset.manual) 'ratePreset': ratePreset.name,
     'equalizer': equalizer.toJson(),
     'volumePercent': volumePercent,
   };
@@ -50,6 +82,7 @@ class PlaybackAdjustments {
     return PlaybackAdjustments(
       speed: speed.clamp(0.5, 2.0),
       pitch: pitch.clamp(0.5, 2.0),
+      ratePreset: PlaybackRatePreset.fromStorage(value['ratePreset']),
       equalizer: equalizer,
       volumePercent: volume.isFinite ? volume.clamp(-100, 100) : 0,
     );
@@ -59,13 +92,14 @@ class PlaybackAdjustments {
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is PlaybackAdjustments &&
-          speed == other.speed &&
-          pitch == other.pitch &&
+          manualSpeed == other.manualSpeed &&
+          manualPitch == other.manualPitch &&
+          ratePreset == other.ratePreset &&
           equalizer == other.equalizer &&
           volumePercent == other.volumePercent;
 
   @override
-  int get hashCode => Object.hash(speed, pitch, equalizer, volumePercent);
+  int get hashCode => Object.hash(manualSpeed, manualPitch, ratePreset, equalizer, volumePercent);
 }
 
 /// Positive trims use the same 1–2x range as the main volume booster, without

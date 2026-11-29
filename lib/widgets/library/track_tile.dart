@@ -45,7 +45,6 @@ import 'package:resonance/screens/player/standalone_player_screen.dart';
 import 'package:resonance/services/metadata_cache_service.dart';
 import 'package:resonance/services/youtube/stream_track_metadata_service.dart';
 import 'package:resonance/widgets/common/artwork_thumbnail.dart';
-import 'package:resonance/widgets/common/progressive_network_artwork.dart';
 import 'package:metadata_god/metadata_god.dart';
 import 'package:resonance/services/favorites_repository.dart';
 
@@ -158,7 +157,7 @@ class _TrackTileState extends State<TrackTile> with SingleTickerProviderStateMix
       setState(() {
         _title = cached.title;
         _artist = cached.artist;
-        _artworkUrl = cached.artworkUrl;
+        if (isStream) _artworkUrl = cached.artworkUrl;
         _loading = false;
       });
       return;
@@ -276,18 +275,32 @@ class _TrackTileState extends State<TrackTile> with SingleTickerProviderStateMix
               }
 
               Future<void> crop() async {
-                final current = coverBytes;
-                if (current == null) return;
-                final cropped = await showCoverCropDialog(dialogContext, current);
-                if (cropped == null || !dialogContext.mounted) return;
+                final localBytes = coverBytes;
+                final remote = remoteCover;
+                if (localBytes == null && remote == null) return;
                 setDialogState(() {
-                  coverBytes = cropped;
-                  coverMimeType = 'image/png';
-                  coverEdited = true;
-                  coverRemoved = false;
-                  restoreOriginal = false;
-                  remoteCover = null;
+                  coverBusy = true;
+                  saveError = null;
                 });
+                try {
+                  final current = localBytes ?? await TrackArtworkService.downloadCover(remote.toString());
+                  if (!dialogContext.mounted) return;
+                  if (current.isEmpty) throw const FormatException('Empty cover image');
+                  final cropped = await showCoverCropDialog(dialogContext, current);
+                  if (cropped == null || !dialogContext.mounted) return;
+                  setDialogState(() {
+                    coverBytes = cropped;
+                    coverMimeType = 'image/png';
+                    coverEdited = true;
+                    coverRemoved = false;
+                    restoreOriginal = false;
+                    remoteCover = null;
+                  });
+                } catch (_) {
+                  if (dialogContext.mounted) setDialogState(() => saveError = 'Could not load the cover for cropping.');
+                } finally {
+                  if (dialogContext.mounted) setDialogState(() => coverBusy = false);
+                }
               }
 
               Future<void> original() async {
@@ -378,7 +391,7 @@ class _TrackTileState extends State<TrackTile> with SingleTickerProviderStateMix
                                 context.tr(coverBytes == null && remoteCover == null ? 'Choose cover' : 'Change cover'),
                               ),
                             ),
-                            if (coverBytes != null)
+                            if (coverBytes != null || remoteCover != null)
                               OutlinedButton.icon(
                                 onPressed: saving || coverBusy ? null : crop,
                                 icon: const Icon(Icons.crop_rounded, size: 18),
@@ -410,7 +423,7 @@ class _TrackTileState extends State<TrackTile> with SingleTickerProviderStateMix
                         if (saveError != null) ...[
                           const SizedBox(height: 12),
                           Text(
-                            saveError!,
+                            context.tr(saveError!),
                             key: const Key('metadata-save-error'),
                             style: TextStyle(color: Theme.of(dialogContext).colorScheme.error, fontSize: 12),
                           ),
@@ -1213,15 +1226,8 @@ class _TrackIcon extends StatelessWidget {
               )
             : artworkUrl != null
             ? isStream
-                  ? _StreamArtworkThumbnail(url: artworkUrl!)
-                  : ClipRRect(
-                      borderRadius: resonanceBorderRadius(context, 6),
-                      child: ProgressiveNetworkArtwork(
-                        url: artworkUrl!,
-                        fit: BoxFit.cover,
-                        fallback: const Icon(Icons.music_note_rounded),
-                      ),
-                    )
+                  ? _StreamArtworkThumbnail(url: artworkUrl!, size: size)
+                  : ArtworkThumbnail.network(url: artworkUrl!, size: size, borderRadius: 6)
             : Icon(
                 isPlaying ? Icons.graphic_eq_rounded : (isStream ? Icons.sensors_rounded : Icons.music_note_rounded),
                 key: ValueKey(
@@ -1241,8 +1247,9 @@ class _TrackIcon extends StatelessWidget {
 
 class _StreamArtworkThumbnail extends StatelessWidget {
   final String url;
+  final double size;
 
-  const _StreamArtworkThumbnail({required this.url});
+  const _StreamArtworkThumbnail({required this.url, required this.size});
 
   @override
   Widget build(BuildContext context) => ClipRRect(
@@ -1250,16 +1257,7 @@ class _StreamArtworkThumbnail extends StatelessWidget {
     child: Stack(
       fit: StackFit.expand,
       children: [
-        ProgressiveNetworkArtwork(
-          url: url,
-          fit: BoxFit.cover,
-          lowCacheSize: 102,
-          highCacheSize: 384,
-          fallback: ColoredBox(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest,
-            child: const Icon(Icons.sensors_rounded, size: 17),
-          ),
-        ),
+        ArtworkThumbnail.network(url: url, size: size, fallbackIcon: Icons.sensors_rounded),
         PositionedDirectional(
           end: 2,
           bottom: 2,

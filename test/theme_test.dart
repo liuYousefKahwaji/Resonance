@@ -63,7 +63,8 @@ void main() {
       expect(theme.scaffoldBackgroundColor, full.scaffoldBackgroundColor);
       expect(scheme, full.colorScheme);
       expect(theme.extension<ViceCityTheme>(), isNotNull);
-      expect(theme.textTheme.bodyMedium?.fontFamily, 'Segoe UI');
+      expect(theme.textTheme.bodyMedium?.fontFamily, 'Saira');
+      expect(theme.appBarTheme.titleTextStyle?.fontFamily, 'Saira');
       for (final (foreground, background) in [
         (scheme.onPrimary, scheme.primary),
         (scheme.onSecondary, scheme.secondary),

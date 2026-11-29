@@ -11,10 +11,10 @@ void main() {
       await tester.pump();
       if (ask >= 10) {
         final answer = [
-          'You should stop now.',
-          'Stop now.',
-          'Do it again, I dare you.',
-          'Okay, you asked for it.',
+          'Lucia says that’s enough radio for one night.',
+          'Jason just pulled over. He wants to know who’s touching the dial.',
+          'Lucia says you get one more song.',
+          'Vice City FM just went off the air.',
         ][ask - 10];
         expect(find.text(answer), findsOneWidget);
       }
@@ -59,15 +59,15 @@ void main() {
 
   testWidgets('the secret record responds to taps', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: IDontKnowPage()));
-    expect(find.text('I DONT KNOW PAGE'), findsOneWidget);
-    expect(find.text('The record is quiet. Suspiciously quiet.'), findsOneWidget);
+    expect(find.text('On the air'), findsOneWidget);
+    expect(find.text('Jason left the keys. Lucia left the playlist.'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('secret-record')));
     await tester.pumpAndSettle();
-    expect(find.text('Have you tried turning the song off and on again?'), findsOneWidget);
+    expect(find.text('Traffic update. Nobody in Vice City is going anywhere.'), findsOneWidget);
 
-    await tester.tap(find.text('Ask the record'));
+    await tester.tap(find.text('Tune the radio'));
     await tester.pumpAndSettle();
-    expect(find.text('The record says your next song should be louder.'), findsOneWidget);
+    expect(find.text('Jason says the aux cable is in the glove box. Check the other glove box.'), findsOneWidget);
   });
 }

@@ -74,6 +74,8 @@ String _youtubeAccessSubtitle(BuildContext context, YoutubeAccessService service
 
 bool get _isDesktop => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
+enum _CoverAction { fill, repair }
+
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.onExit});
 
@@ -97,7 +99,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   double _crossfadeDurationSeconds = 3.0;
   bool _resumeLongTracks = true;
   PlaybackSettingsScope _playbackSettingsScope = PlaybackSettingsScope.global;
-  bool _coverLookupRunning = false;
+  _CoverAction? _coverAction;
+  bool _stopCoverRepair = false;
   String _coverLookupStatus = '';
   final SettingsService _settingsService = SettingsService();
 
@@ -318,15 +321,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _fillMissingCovers() async {
-    if (_coverLookupRunning) return;
+  Future<void> _runCoverAction(_CoverAction action) async {
+    if (_coverAction != null) return;
+    final repair = action == _CoverAction.repair;
     final confirmed = await showResonanceDialog<bool>(
       context: context,
       builder: (context) => ResonanceDialog(
-        title: Text(context.tr("Fill missing covers?")),
+        title: Text(context.tr(repair ? "Repair track covers?" : "Fill missing covers?")),
         content: Text(
           context.tr(
-            "This fills missing covers using saved YouTube links first, then a title and artist search. Covers are saved in Resonance without changing your audio files.",
+            repair
+                ? "Restores embedded covers and recovers missing or unreadable artwork from saved sources. Your custom covers and removals are preserved."
+                : "This fills missing covers using saved YouTube links first, then a title and artist search. Covers are saved in Resonance without changing your audio files.",
           ),
         ),
         actions: [
@@ -335,30 +341,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || _coverAction != null) return;
 
     setState(() {
-      _coverLookupRunning = true;
-      _coverLookupStatus = 'Reading current playlist...';
+      _coverAction = action;
+      _stopCoverRepair = false;
+      _coverLookupStatus = repair ? 'Reading playlists…' : 'Reading current playlist...';
     });
 
     var updated = 0;
     var skipped = 0;
     var failed = 0;
-    final handler = Provider.of<PlayerHandler>(context, listen: false);
-
     try {
-      final content = await FileService().readTextFromFile();
-      final tracks = content
-          .split('\n')
-          .map((line) => line.trim())
-          .where((line) => line.isNotEmpty && !line.startsWith('#'))
-          .where((line) => !line.startsWith('http://') && !line.startsWith('https://'))
-          .toList();
+      final files = FileService();
+      final playlists = repair ? await files.listPlaylistNumbers() : [await files.getActivePlaylistNumber()];
+      final paths = <String>{};
+      for (final playlist in playlists) {
+        if (!mounted) return;
+        if (_stopCoverRepair) break;
+        paths.addAll(await files.readPlaylistTracks(playlist));
+      }
+      final tracks = paths.where((path) => !path.startsWith('http://') && !path.startsWith('https://')).toList();
+      const artwork = TrackArtworkService();
 
       for (var i = 0; i < tracks.length; i++) {
         final track = tracks[i];
         if (!mounted) return;
+        if (_stopCoverRepair) break;
         setState(() => _coverLookupStatus = 'Checking ${i + 1}/${tracks.length}: ${p.basename(track)}');
 
         try {
@@ -368,29 +377,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
             continue;
           }
 
-          final result = await const TrackArtworkService().fillMissingCover(
-            track,
-            download: _downloadBytes,
-            lookup: () async {
-              final cached = await MetadataCacheService.get(track);
-              Metadata? metadata;
-              try {
-                metadata = await MetadataGod.readMetadata(file: track);
-              } catch (_) {}
-              final title = cached?.title ?? metadata?.title ?? p.basenameWithoutExtension(track);
-              final artist = cached?.artist ?? metadata?.artist ?? '';
-              final query = [
-                title,
-                if (artist != 'Unknown Artist') artist,
-              ].where((part) => part.trim().isNotEmpty).join(' ');
-              if (query.isEmpty || !mounted) return null;
-              setState(() => _coverLookupStatus = 'Searching YouTube: $query');
-              return _lookupFirstThumbnail(query);
-            },
-          );
+          final result = repair
+              ? await artwork.repairSourceCover(track, download: TrackArtworkService.downloadCover)
+              : await artwork.fillMissingCover(
+                  track,
+                  download: TrackArtworkService.downloadCover,
+                  lookup: () => _findMissingCover(track),
+                );
           switch (result) {
             case CoverRepairResult.updated:
-              await handler.refreshTrackArtwork(track);
               updated++;
             case CoverRepairResult.unchanged:
               skipped++;
@@ -409,22 +404,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            context.tr("Cover lookup complete: {0} updated, {1} skipped, {2} failed.", [updated, skipped, failed]),
+            context.tr(
+              !repair
+                  ? "Cover lookup complete: {0} updated, {1} skipped, {2} failed."
+                  : _stopCoverRepair
+                  ? "Cover repair stopped: {0} updated, {1} skipped, {2} failed."
+                  : "Cover repair complete: {0} updated, {1} skipped, {2} failed.",
+              [updated, skipped, failed],
+            ),
           ),
         ),
       );
     } catch (e) {
       if (mounted) {
-        await showYoutubeFailure(context, e, actionLabel: context.tr("Cover lookup failed"));
+        await showYoutubeFailure(
+          context,
+          e,
+          actionLabel: context.tr(repair ? "Cover repair failed" : "Cover lookup failed"),
+        );
       }
     } finally {
       if (mounted) {
         setState(() {
-          _coverLookupRunning = false;
+          _coverAction = null;
+          _stopCoverRepair = false;
           _coverLookupStatus = '';
         });
       }
     }
+  }
+
+  Future<String?> _findMissingCover(String track) async {
+    final cached = await MetadataCacheService.get(track);
+    Metadata? metadata;
+    try {
+      metadata = await MetadataGod.readMetadata(file: track);
+    } catch (_) {}
+    final title = cached?.title ?? metadata?.title ?? p.basenameWithoutExtension(track);
+    final artist = cached?.artist ?? metadata?.artist ?? '';
+    final query = [title, if (artist != 'Unknown Artist') artist].where((part) => part.trim().isNotEmpty).join(' ');
+    if (query.isEmpty || !mounted) return null;
+    setState(() => _coverLookupStatus = 'Searching YouTube: $query');
+    return _lookupFirstThumbnail(query);
   }
 
   Future<String?> _lookupFirstThumbnail(String query) async {
@@ -464,25 +485,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
 
     throw UnsupportedError('Cover lookup is only available on Android and Windows.');
-  }
-
-  Future<Uint8List> _downloadBytes(String url) async {
-    final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 20);
-    try {
-      final request = await client.getUrl(Uri.parse(url));
-      request.headers.set(HttpHeaders.userAgentHeader, 'Mozilla/5.0');
-      final response = await request.close().timeout(const Duration(seconds: 10));
-      if (response.statusCode < 200 || response.statusCode >= 300) return Uint8List(0);
-      final chunks = <int>[];
-      await for (final chunk in response.timeout(const Duration(seconds: 10))) {
-        if (chunks.length + chunk.length > 4 * 1024 * 1024) throw StateError('Cover image too large');
-        chunks.addAll(chunk);
-      }
-      return Uint8List.fromList(chunks);
-    } finally {
-      client.close(force: true);
-    }
   }
 
   @override
@@ -1073,13 +1075,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _SettingsTile(
                     icon: Icons.image_search_rounded,
                     title: context.tr("Fill Missing Covers"),
-                    subtitle: _coverLookupRunning
+                    subtitle: _coverAction == _CoverAction.fill
                         ? context.trRendered(_coverLookupStatus)
                         : context.tr("Restore missing covers from saved links or YouTube search"),
-                    trailing: _coverLookupRunning
+                    trailing: _coverAction == _CoverAction.fill
                         ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.play_arrow_rounded, size: 18),
-                    onTap: _coverLookupRunning ? null : _fillMissingCovers,
+                    onTap: _coverAction == null ? () => _runCoverAction(_CoverAction.fill) : null,
+                  ),
+                  _Divider(),
+                  _SettingsTile(
+                    icon: Icons.image_outlined,
+                    title: context.tr("Repair Track Covers"),
+                    subtitle: _coverAction != _CoverAction.repair
+                        ? context.tr("Restore embedded covers and recover missing artwork")
+                        : _stopCoverRepair
+                        ? context.tr("Finishing current cover…")
+                        : context.trRendered(_coverLookupStatus),
+                    trailing: _coverAction == _CoverAction.repair
+                        ? IconButton(
+                            icon: const Icon(Icons.stop_rounded, size: 18),
+                            tooltip: context.tr("Stop after current cover"),
+                            onPressed: _stopCoverRepair ? null : () => setState(() => _stopCoverRepair = true),
+                          )
+                        : const Icon(Icons.play_arrow_rounded, size: 18),
+                    onTap: _coverAction == null ? () => _runCoverAction(_CoverAction.repair) : null,
                   ),
                 ],
               ],

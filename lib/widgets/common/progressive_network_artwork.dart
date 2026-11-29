@@ -33,10 +33,15 @@ class ProgressiveNetworkArtwork extends StatelessWidget {
         return uri.replace(pathSegments: segments).toString();
       }
     }
-    var upgraded = value.replaceFirstMapped(
-      RegExp(r'=w\d+-h\d+([^?]*)$'),
-      (match) => '=w1200-h1200${match.group(1) ?? ''}',
-    );
+    var upgraded = value.replaceFirstMapped(RegExp(r'=w(\d+)-h(\d+)([^?]*)$'), (match) {
+      final width = int.tryParse(match[1]!);
+      final height = int.tryParse(match[2]!);
+      if (width == null || height == null || width == 0 || height == 0) return match[0]!;
+      final longest = width > height ? width : height;
+      if (longest >= 1200) return match[0]!;
+      final scale = 1200 / longest;
+      return '=w${(width * scale).round().clamp(1, 1200)}-h${(height * scale).round().clamp(1, 1200)}${match[3]}';
+    });
     if (upgraded != value) return upgraded;
     upgraded = value.replaceFirstMapped(RegExp(r'=s\d+([^?]*)$'), (match) => '=s1200${match.group(1) ?? ''}');
     return upgraded;
@@ -45,11 +50,11 @@ class ProgressiveNetworkArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final highQualityUrl = highQualityUrlFor(url);
-    final low = Image.network(
-      url,
+    ImageProvider<Object> artwork(String url, int bound) =>
+        ResizeImage(NetworkImage(url), width: bound, height: bound, policy: ResizeImagePolicy.fit);
+    final low = Image(
+      image: artwork(url, lowCacheSize),
       fit: fit,
-      cacheWidth: lowCacheSize,
-      cacheHeight: lowCacheSize,
       gaplessPlayback: true,
       errorBuilder: (_, __, ___) => fallback,
     );
@@ -58,17 +63,17 @@ class ProgressiveNetworkArtwork extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         low,
-        Image.network(
-          highQualityUrl,
+        Image(
+          image: artwork(highQualityUrl, highCacheSize),
           fit: fit,
-          cacheWidth: highCacheSize,
-          cacheHeight: highCacheSize,
           gaplessPlayback: true,
           frameBuilder: (context, child, frame, wasSynchronouslyLoaded) => AnimatedOpacity(
             opacity: wasSynchronouslyLoaded || frame != null ? 1 : 0,
             duration: fadeDuration,
             curve: Curves.easeOutCubic,
-            child: child,
+            child: fit == BoxFit.contain
+                ? ColoredBox(color: Theme.of(context).colorScheme.surfaceContainerLow, child: child)
+                : child,
           ),
           errorBuilder: (_, __, ___) => const SizedBox.shrink(),
         ),

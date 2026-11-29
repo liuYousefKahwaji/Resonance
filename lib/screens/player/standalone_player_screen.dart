@@ -1828,7 +1828,7 @@ class _StandaloneArtworkVinylRevealState extends State<StandaloneArtworkVinylRev
     duration: const Duration(milliseconds: 700),
     reverseDuration: const Duration(milliseconds: 520),
   );
-  late final Animation<double> _revealAnimation = CurvedAnimation(
+  late final CurvedAnimation _revealAnimation = CurvedAnimation(
     parent: _revealController,
     curve: Curves.easeOutBack,
     reverseCurve: Curves.easeInOutCubic,
@@ -1846,6 +1846,7 @@ class _StandaloneArtworkVinylRevealState extends State<StandaloneArtworkVinylRev
 
   @override
   void dispose() {
+    _revealAnimation.dispose();
     _revealController.dispose();
     super.dispose();
   }
@@ -1953,22 +1954,11 @@ class _LargeArtwork extends StatelessWidget {
         : uri != null && (uri.scheme == 'http' || uri.scheme == 'https')
         ? ProgressiveNetworkArtwork(
             url: uri.toString(),
-            fit: BoxFit.cover,
             lowCacheSize: 320,
-            highCacheSize: 1200,
             fallback: _ArtworkFallback(primary: primary),
           )
         : _ArtworkFallback(primary: primary);
-    return AspectRatio(
-      aspectRatio: 1,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: primary.withValues(alpha: 0.12),
-          borderRadius: resonanceBorderRadius(context, 28),
-        ),
-        child: ClipRRect(borderRadius: resonanceBorderRadius(context, 28), child: image),
-      ),
-    );
+    return ClipRRect(borderRadius: resonanceBorderRadius(context, 28), child: image);
   }
 }
 

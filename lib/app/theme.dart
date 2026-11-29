@@ -404,10 +404,11 @@ ThemeData buildResonanceTheme(
     );
   }
 
+  final fontFamily = viceCity ? 'Saira' : (windowsNativeControls ? 'Segoe UI' : null);
   return ThemeData(
     brightness: brightness,
     useMaterial3: true,
-    fontFamily: windowsNativeControls ? 'Segoe UI' : null,
+    fontFamily: fontFamily,
     visualDensity: windowsNativeControls ? const VisualDensity(horizontal: -1, vertical: -1) : VisualDensity.standard,
     materialTapTargetSize: windowsNativeControls ? MaterialTapTargetSize.shrinkWrap : MaterialTapTargetSize.padded,
     splashFactory: windowsNativeControls ? NoSplash.splashFactory : null,
@@ -444,9 +445,9 @@ ThemeData buildResonanceTheme(
       titleSpacing: windowsNativeControls ? 14 : null,
       titleTextStyle: TextStyle(
         color: textPrimary,
-        fontFamily: windowsNativeControls ? 'Segoe UI' : null,
+        fontFamily: fontFamily,
         fontSize: windowsNativeControls ? 16 : 18,
-        fontWeight: FontWeight.w600,
+        fontWeight: viceCity ? FontWeight.w800 : FontWeight.w600,
       ),
       surfaceTintColor: Colors.transparent,
       shape: windowsNativeControls ? Border(bottom: BorderSide(color: border)) : null,
@@ -562,10 +563,10 @@ ThemeData buildResonanceTheme(
     dividerColor: border,
     dividerTheme: DividerThemeData(color: border, thickness: 1),
     textTheme: TextTheme(
-      titleLarge: TextStyle(color: textPrimary, fontSize: 18, fontWeight: FontWeight.w700),
+      titleLarge: TextStyle(color: textPrimary, fontSize: 18, fontWeight: viceCity ? FontWeight.w800 : FontWeight.w700),
       titleMedium: TextStyle(color: textPrimary, fontWeight: FontWeight.w600, fontSize: 15),
-      bodyMedium: TextStyle(color: textPrimary, fontSize: 14),
-      bodySmall: TextStyle(color: textMuted, fontSize: 12),
+      bodyMedium: TextStyle(color: textPrimary, fontSize: 14, fontWeight: viceCity ? FontWeight.w500 : null),
+      bodySmall: TextStyle(color: textMuted, fontSize: 12, fontWeight: viceCity ? FontWeight.w500 : null),
       labelSmall: TextStyle(color: textMuted, fontSize: 11, letterSpacing: 0.5),
     ),
     snackBarTheme: SnackBarThemeData(

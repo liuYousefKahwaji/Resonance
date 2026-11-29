@@ -62,10 +62,10 @@ class _CinematicIntroState extends State<CinematicIntro> with SingleTickerProvid
 
   @override
   Widget build(BuildContext context) {
+    if (widget.viceCity) return ViceCityOpening(clock: _clock, onDismiss: widget.onDismiss);
     final reduced = MediaQuery.disableAnimationsOf(context);
     final colors = Theme.of(context).colorScheme;
     final mobile = MediaQuery.sizeOf(context).width < 600;
-    final viceCity = widget.viceCity;
     return Semantics(
       label: context.tr('Resonance'),
       button: true,
@@ -78,27 +78,23 @@ class _CinematicIntroState extends State<CinematicIntro> with SingleTickerProvid
           child: Stack(
             alignment: Alignment.center,
             children: [
-              if (viceCity)
-                Positioned.fill(child: ViceCityIntroBackdrop(clock: _clock))
-              else ...[
-                Positioned.fill(
-                  child: RepaintBoundary(
-                    child: CustomPaint(
-                      key: const Key('cinematic-ribbons'),
-                      painter: _SoundMark(_clock, colors.primary, reduced, mobile ? 13 : 25),
+              Positioned.fill(
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    key: const Key('cinematic-ribbons'),
+                    painter: _SoundMark(_clock, colors.primary, reduced, mobile ? 13 : 25),
+                  ),
+                ),
+              ),
+              const Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(radius: .85, colors: [Colors.transparent, Color(0x99000000)]),
                     ),
                   ),
                 ),
-                const Positioned.fill(
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: RadialGradient(radius: .85, colors: [Colors.transparent, Color(0x99000000)]),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+              ),
               AnimatedBuilder(
                 animation: _clock,
                 child: Padding(
@@ -106,23 +102,21 @@ class _CinematicIntroState extends State<CinematicIntro> with SingleTickerProvid
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (!viceCity) const SizedBox(height: 70),
+                      const SizedBox(height: 70),
                       FittedBox(
                         fit: BoxFit.scaleDown,
-                        child: viceCity
-                            ? ViceCityIntroWordmark(width: mobile ? 300 : 530)
-                            : Text(
-                                context.tr('Resonance'),
-                                textScaler: TextScaler.noScaling,
-                                style: TextStyle(
-                                  fontSize: mobile ? 48 : 86,
-                                  height: 1.12,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white,
-                                  decoration: TextDecoration.none,
-                                  letterSpacing: -.8,
-                                ),
-                              ),
+                        child: Text(
+                          context.tr('Resonance'),
+                          textScaler: TextScaler.noScaling,
+                          style: TextStyle(
+                            fontSize: mobile ? 48 : 86,
+                            height: 1.12,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                            decoration: TextDecoration.none,
+                            letterSpacing: -.8,
+                          ),
+                        ),
                       ),
                       const SizedBox(height: 16),
                       Container(width: 44, height: 2, color: colors.primary.withValues(alpha: .85)),
@@ -135,11 +129,7 @@ class _CinematicIntroState extends State<CinematicIntro> with SingleTickerProvid
                   final settle = Curves.easeOutCubic.transform(((t - .45) / .45).clamp(0.0, 1.0));
                   final exit = reduced ? 1.0 : 1 - Curves.easeInCubic.transform(((t - .94) / .06).clamp(0.0, 1.0));
                   return Align(
-                    alignment: viceCity
-                        ? (ViceCityIntroBackdrop.isPortrait(context)
-                              ? const Alignment(0, -.53)
-                              : const Alignment(0, -.12))
-                        : Alignment.center,
+                    alignment: Alignment.center,
                     child: Opacity(
                       opacity: reveal * exit,
                       child: Transform.scale(scale: reduced ? 1 : 1.14 - .14 * settle, child: title),
@@ -153,7 +143,7 @@ class _CinematicIntroState extends State<CinematicIntro> with SingleTickerProvid
                   onPressed: widget.onDismiss,
                   child: Text(
                     context.tr('tap to skip'),
-                    style: TextStyle(color: viceCity ? const Color(0xFFFFE5DE) : const Color(0xFFB7BCC5), fontSize: 12),
+                    style: const TextStyle(color: Color(0xFFB7BCC5), fontSize: 12),
                   ),
                 ),
               ),

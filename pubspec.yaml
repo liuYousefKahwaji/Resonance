@@ -1,7 +1,7 @@
 name: resonance
 description: "A local music player with youtube support"
 publish_to: 'none'
-version: 4.1.1+29
+version: 4.1.2+30
 
 environment:
   sdk: ^3.9.2
@@ -81,6 +81,10 @@ flutter:
     - assets/update/trusted_keys.json
     - third_party/xdelta/LICENSE
   uses-material-design: true
+  fonts:
+    - family: Saira
+      fonts:
+        - asset: assets/themes/vice_city/Saira.ttf
 
 flutter_launcher_icons:
   android: true

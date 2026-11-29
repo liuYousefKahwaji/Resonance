@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:resonance/l10n/app_strings.dart';
 import 'package:resonance/services/cover_crop_service.dart';
@@ -21,7 +22,7 @@ class CoverCropDialog extends StatefulWidget {
 
 class _CoverCropDialogState extends State<CoverCropDialog> {
   final _transform = TransformationController();
-  Size? _imageSize;
+  ui.Image? _image;
   @override
   void initState() {
     super.initState();
@@ -30,8 +31,12 @@ class _CoverCropDialogState extends State<CoverCropDialog> {
 
   Future<void> _load() async {
     try {
-      final size = await coverPreviewSize(widget.bytes);
-      if (mounted) setState(() => _imageSize = size);
+      final image = await decodeCoverImage(widget.bytes);
+      if (mounted) {
+        setState(() => _image = image);
+      } else {
+        image.dispose();
+      }
     } catch (_) {
       if (mounted) setState(() => _error = 'Could not read this image. Try another image.');
     }
@@ -43,6 +48,7 @@ class _CoverCropDialogState extends State<CoverCropDialog> {
   @override
   void dispose() {
     _transform.dispose();
+    _image?.dispose();
     super.dispose();
   }
 
@@ -67,13 +73,12 @@ class _CoverCropDialogState extends State<CoverCropDialog> {
     try {
       final origin = _transform.toScene(Offset.zero);
       final zoom = _transform.value.getMaxScaleOnAxis();
-      final result = await cropCover((
-        bytes: widget.bytes,
+      final result = await cropCover(
+        _image!,
         left: origin.dx / _baseWidth,
         top: origin.dy / _baseHeight,
         width: _side / zoom / _baseWidth,
-        height: _side / zoom / _baseHeight,
-      ));
+      );
       if (mounted) Navigator.pop(context, result);
     } catch (_) {
       if (mounted) {
@@ -98,11 +103,12 @@ class _CoverCropDialogState extends State<CoverCropDialog> {
             math.min(constraints.maxWidth - 112, constraints.maxHeight - MediaQuery.viewInsetsOf(context).bottom - 280),
           ),
         );
-        if (_imageSize != null && (_side != side || _baseWidth == 0)) {
+        final image = _image;
+        if (image != null && (_side != side || _baseWidth == 0)) {
           _side = side;
-          final scale = math.max(side / _imageSize!.width, side / _imageSize!.height);
-          _baseWidth = _imageSize!.width * scale;
-          _baseHeight = _imageSize!.height * scale;
+          final scale = math.max(side / image.width, side / image.height);
+          _baseWidth = math.max(side, image.width * scale);
+          _baseHeight = math.max(side, image.height * scale);
           _reset();
         }
         return ResonanceDialog(
@@ -113,8 +119,8 @@ class _CoverCropDialogState extends State<CoverCropDialog> {
             width: side,
             child: Builder(
               builder: (context) {
-                if (_error != null && _imageSize == null) return Text(context.tr(_error!));
-                if (_imageSize == null) {
+                if (_error != null && image == null) return Text(context.tr(_error!));
+                if (image == null) {
                   return const SizedBox(height: 220, child: Center(child: CircularProgressIndicator()));
                 }
                 return Column(
@@ -145,7 +151,7 @@ class _CoverCropDialogState extends State<CoverCropDialog> {
                                 child: SizedBox(
                                   width: _baseWidth,
                                   height: _baseHeight,
-                                  child: Image.memory(widget.bytes, fit: BoxFit.fill),
+                                  child: RawImage(image: image, fit: BoxFit.contain),
                                 ),
                               ),
                               const Positioned.fill(
@@ -192,7 +198,7 @@ class _CoverCropDialogState extends State<CoverCropDialog> {
             ),
             FilledButton(
               style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12)),
-              onPressed: _saving || _imageSize == null ? null : _apply,
+              onPressed: _saving || image == null ? null : _apply,
               child: _saving
                   ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
                   : Text(context.tr('Use cover')),

@@ -63,6 +63,42 @@ void main() {
     expect(find.text('Remember these settings separately for each track.'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Nightcore and Daycore lock both sliders and Manual restores their previous values', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final handler = _FakePlayerHandler();
+    handler.speedNotifier.value = 1.4;
+    handler.pitchNotifier.value = .9;
+    await tester.pumpWidget(
+      Provider<PlayerHandler>.value(
+        value: handler,
+        child: const MaterialApp(home: Scaffold(body: PlaybackSettings())),
+      ),
+    );
+    await tester.tap(find.byTooltip('Playback Settings'));
+    await tester.pumpAndSettle();
+    final selector = find.byKey(const Key('playback-rate-preset'));
+    Slider speed() => tester.widget(find.byKey(const Key('playback-speed-slider')));
+    Slider pitch() => tester.widget(find.byKey(const Key('playback-pitch-slider')));
+    for (final (name, rate) in [('Nightcore', 1.25), ('Daycore', .8)]) {
+      await tester.tap(selector);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(name).last);
+      await tester.pumpAndSettle();
+      expect(speed().onChanged, isNull);
+      expect(pitch().onChanged, isNull);
+      expect((speed().value, pitch().value), (rate, rate));
+    }
+    await tester.tap(selector);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manual').last);
+    await tester.pumpAndSettle();
+    expect(speed().onChanged, isNotNull);
+    expect(pitch().onChanged, isNotNull);
+    expect((speed().value, pitch().value), (1.4, .9));
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _FakePlayerHandler extends Fake implements PlayerHandler {
@@ -79,6 +115,23 @@ class _FakePlayerHandler extends Fake implements PlayerHandler {
 
   @override
   final ValueNotifier<double> pitchNotifier = ValueNotifier<double>(1);
+
+  @override
+  final playbackRatePresetNotifier = ValueNotifier(PlaybackRatePreset.manual);
+
+  double _manualSpeed = 1;
+  double _manualPitch = 1;
+
+  @override
+  Future<void> setPlaybackRatePreset(PlaybackRatePreset preset) async {
+    if (playbackRatePresetNotifier.value == PlaybackRatePreset.manual) {
+      _manualSpeed = speedNotifier.value;
+      _manualPitch = pitchNotifier.value;
+    }
+    playbackRatePresetNotifier.value = preset;
+    speedNotifier.value = preset.rate ?? _manualSpeed;
+    pitchNotifier.value = preset.rate ?? _manualPitch;
+  }
 
   @override
   final ValueNotifier<EqualizerSettings> equalizerNotifier = ValueNotifier<EqualizerSettings>(EqualizerSettings.flat);
@@ -105,6 +158,7 @@ class _FakePlayerHandler extends Fake implements PlayerHandler {
 
   @override
   Future<void> resetPlaybackAdjustments() async {
+    playbackRatePresetNotifier.value = PlaybackRatePreset.manual;
     speedNotifier.value = 1;
     pitchNotifier.value = 1;
   }

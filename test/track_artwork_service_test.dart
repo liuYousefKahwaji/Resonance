@@ -9,6 +9,8 @@ import 'package:resonance/services/track_source_repository.dart';
 import 'package:resonance/models/track_source_record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+Uint8List _png(int width, int height) => Uint8List.fromList(img.encodePng(img.Image(width: width, height: height)));
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory root;
@@ -46,10 +48,10 @@ void main() {
     expect((await resolver.resolve(track.path)).toString(), TrackSourceRepository.thumbnailUrlFor('abcdefghijk'));
   });
   test('same-path embedded edits get new image keys and explicit removal stays removed', () async {
-    var image = Uint8List.fromList([1, 2, 3]);
+    var image = _png(3, 3);
     final resolver = TrackArtworkService(directory: Directory('${root.path}/covers'), readEmbedded: (_) async => image);
     final first = await resolver.resolve(track.path);
-    image = Uint8List.fromList([4, 5, 6]);
+    image = _png(4, 4);
     await resolver.embeddedChanged(track.path);
     final second = await resolver.resolve(track.path);
     expect(first, isNot(second));
@@ -85,7 +87,7 @@ void main() {
     final old = resolver.resolve(track.path);
     await started.future;
     await resolver.saveCover(track.path, Uint8List.fromList([8, 8, 8]));
-    pending.complete(Uint8List.fromList([1, 1, 1]));
+    pending.complete(_png(3, 3));
     expect(await old, await resolver.resolve(track.path));
   });
   test('repair falls back from corrupt cached art to the exact mapped video, without search', () async {
@@ -136,6 +138,83 @@ void main() {
     );
     expect(searches, 1);
   });
+  test('batch repair restores embedded covers replaced by earlier repair runs', () async {
+    final original = _png(12, 12);
+    final widescreen = _png(16, 9);
+    Uint8List? embedded;
+    final resolver = TrackArtworkService(
+      directory: Directory('${root.path}/covers'),
+      readEmbedded: (_) async => embedded,
+    );
+    await const TrackSourceRepository().saveSource(
+      localPath: track.path,
+      youtubeVideoId: 'abcdefghijk',
+      method: TrackSourceMethod.downloadedByResonance,
+    );
+
+    Future<Uint8List> download(String url) async {
+      expect(url, TrackSourceRepository.thumbnailUrlFor('abcdefghijk'));
+      return widescreen;
+    }
+
+    expect(await resolver.repairSourceCover(track.path, download: download), CoverRepairResult.updated);
+    expect(await File.fromUri((await resolver.resolve(track.path))!).readAsBytes(), widescreen);
+    embedded = original;
+    TrackArtworkService.notifyChanged(track.path);
+    expect(await File.fromUri((await resolver.resolve(track.path))!).readAsBytes(), original);
+    expect(await File.fromUri((await resolver.resolveOriginal(track.path))!).readAsBytes(), original);
+    Future<Uint8List> noDownload(String _) async => fail('Readable embedded artwork needs no download');
+    expect(await resolver.repairSourceCover(track.path, download: noDownload), CoverRepairResult.updated);
+    expect(await resolver.repairSourceCover(track.path, download: noDownload), CoverRepairResult.unchanged);
+    expect(await File.fromUri((await resolver.resolve(track.path))!).readAsBytes(), original);
+    expect(await track.readAsBytes(), [0, 1, 2]);
+  });
+  test('repair keeps a usable fallback and restores it if the cached bytes are damaged', () async {
+    final resolver = TrackArtworkService(
+      directory: Directory('${root.path}/covers'),
+      readEmbedded: (_) async => Uint8List.fromList([1, 2, 3]),
+    );
+    await MetadataCacheService.set(track.path, 'Song', 'Artist', artworkUrl: 'https://example.com/source.png');
+    final clean = _png(12, 12);
+    expect(await resolver.repairSourceCover(track.path, download: (_) async => clean), CoverRepairResult.updated);
+    final cover = File.fromUri((await resolver.resolve(track.path))!);
+    expect(
+      await resolver.repairSourceCover(
+        track.path,
+        download: (_) async => fail('A readable fallback needs no download'),
+      ),
+      CoverRepairResult.unchanged,
+    );
+    await cover.writeAsBytes([1, 2, 3]);
+    expect(await resolver.repairSourceCover(track.path, download: (_) async => clean), CoverRepairResult.updated);
+    expect(await cover.readAsBytes(), clean);
+    expect(await track.readAsBytes(), [0, 1, 2]);
+  });
+  test('a late batch refresh cannot replace manual art or a deliberate removal', () async {
+    final resolver = TrackArtworkService(directory: Directory('${root.path}/covers'), readEmbedded: (_) async => null);
+    await MetadataCacheService.set(track.path, 'Song', 'Artist', artworkUrl: 'https://example.com/cover.png');
+    final started = Completer<void>();
+    final pending = Completer<Uint8List>();
+    final repair = resolver.repairSourceCover(
+      track.path,
+      download: (_) {
+        started.complete();
+        return pending.future;
+      },
+    );
+    await started.future;
+    final chosen = Uint8List.fromList(img.encodePng(img.Image(width: 4, height: 4)));
+    await resolver.saveCover(track.path, chosen);
+    pending.complete(Uint8List.fromList(img.encodePng(img.Image(width: 8, height: 4))));
+    expect(await repair, CoverRepairResult.unchanged);
+    expect(await File.fromUri((await resolver.resolve(track.path))!).readAsBytes(), chosen);
+    await resolver.embeddedChanged(track.path, removed: true);
+    expect(
+      await resolver.repairSourceCover(track.path, download: (_) async => fail('Explicit removal')),
+      CoverRepairResult.unchanged,
+    );
+    expect(await resolver.resolve(track.path), isNull);
+  });
   test('restore original remembers no cover even after the native writer embeds the first choice', () async {
     Uint8List? embedded;
     final resolver = TrackArtworkService(
@@ -154,16 +233,17 @@ void main() {
     expect(await restarted.resolve(track.path), isNull);
   });
   test('restore original keeps an immutable image before native metadata replaces it', () async {
-    var embedded = Uint8List.fromList([7, 8, 9]);
+    final first = _png(3, 3);
+    var embedded = first;
     final resolver = TrackArtworkService(
       directory: Directory('${root.path}/covers'),
       readEmbedded: (_) async => embedded,
     );
     await resolver.rememberOriginal(track.path);
-    embedded = Uint8List.fromList([4, 5, 6]);
+    embedded = _png(4, 4);
     await resolver.saveCover(track.path, embedded);
     await resolver.rememberOriginal(track.path); // Later edits must not replace the baseline.
     await resolver.restoreOriginal(track.path);
-    expect(await File.fromUri((await resolver.resolve(track.path))!).readAsBytes(), [7, 8, 9]);
+    expect(await File.fromUri((await resolver.resolve(track.path))!).readAsBytes(), first);
   });
 }

@@ -1,6 +1,33 @@
 /// Arabic UI translations. Placeholders match the English message templates.
 const arabicMessages = <String, String>{
   'Vice City': 'فايس سيتي',
+  'Vice City FM': 'إذاعة فايس سيتي',
+  'Radio': 'الإذاعة',
+  'On the air': 'على الهواء',
+  'Off the air': 'خارج البث',
+  'Tune the radio': 'اضبط المذياع',
+  'Jason left the keys. Lucia left the playlist.': 'ترك جيسون المفاتيح، وتركت لوسيا قائمة التشغيل.',
+  'Traffic update. Nobody in Vice City is going anywhere.': 'أخبار المرور. لا أحد يتحرك في فايس سيتي.',
+  'Jason says the aux cable is in the glove box. Check the other glove box.':
+      'يقول جيسون إن كابل الصوت في درج السيارة. افحص الدرج الآخر.',
+  'Lucia called in. She wants her song back.': 'اتصلت لوسيا. تريد أغنيتها مجددًا.',
+  'Someone requested silence. We put them on hold.': 'طلب أحدهم الصمت. وضعناه على الانتظار.',
+  'Jason took the scenic route. Again.': 'سلك جيسون الطريق الخلّاب. مجددًا.',
+  'Lucia says whoever touched the EQ owes her a coffee.': 'تقول لوسيا إن من عدّل معادل الصوت مدين لها بقهوة.',
+  'The traffic report has been stuck at the same intersection for twenty minutes.':
+      'تقرير المرور عالق في التقاطع نفسه منذ عشرين دقيقة.',
+  'The station manager is a palm tree. It hasn’t signed off on this.': 'مدير المحطة نخلة. ولم توافق على هذا.',
+  'Jason says this knob probably does something.': 'يقول جيسون إن هذا المقبض يفعل شيئًا على الأرجح.',
+  'Lucia says that’s enough radio for one night.': 'تقول لوسيا إن هذا يكفي من الإذاعة لهذه الليلة.',
+  'Jason just pulled over. He wants to know who’s touching the dial.':
+      'توقّف جيسون على جانب الطريق. يريد أن يعرف من يعبث بالمذياع.',
+  'Lucia says you get one more song.': 'تقول لوسيا إن لك أغنية واحدة إضافية.',
+  'Vice City FM just went off the air.': 'توقّف بث إذاعة فايس سيتي الآن.',
+  'Speed and pitch preset': 'إعداد السرعة وطبقة الصوت',
+  'Manual': 'يدوي',
+  'Nightcore': 'نايت كور',
+  'Daycore': 'داي كور',
+  'This preset links and locks speed and pitch.': 'يربط هذا الإعداد السرعة وطبقة الصوت ويثبّتهما.',
   'Line-synced': 'متزامنة مع الأسطر',
   'Length': 'المدة',
   'Timing': 'المزامنة',
@@ -28,6 +55,7 @@ const arabicMessages = <String, String>{
   'Use cover': 'استخدام الغلاف',
   'Restore original': 'استعادة الغلاف الأصلي',
   'Could not crop this image. Try another image.': 'تعذّر قصّ هذه الصورة. جرّب صورة أخرى.',
+  'Could not load the cover for cropping.': 'تعذّر تحميل الغلاف لقصّه.',
   'Could not read this image. Try another image.': 'تعذّرت قراءة هذه الصورة. جرّب صورة أخرى.',
   'Could not restore the original cover.': 'تعذّرت استعادة الغلاف الأصلي.',
   'Stopped after {0} attempts. Retry when you are ready.': 'توقف بعد {0} محاولات. أعد المحاولة عندما تكون جاهزًا.',
@@ -55,6 +83,19 @@ const arabicMessages = <String, String>{
       'يملأ الأغلفة المفقودة باستخدام روابط يوتيوب المحفوظة أولًا، ثم البحث بالعنوان والفنان. تُحفظ الأغلفة في ريزونانس دون تغيير ملفات الصوت.',
   'Restore missing covers from saved links or YouTube search':
       'استعادة الأغلفة المفقودة من الروابط المحفوظة أو البحث في يوتيوب',
+  'Repair Track Covers': 'إصلاح أغلفة المقاطع',
+  'Repair track covers?': 'إصلاح أغلفة المقاطع؟',
+  'Restore embedded covers and recover missing artwork': 'استعادة الأغلفة المضمّنة واسترجاع الأغلفة المفقودة',
+  'Restores embedded covers and recovers missing or unreadable artwork from saved sources. Your custom covers and removals are preserved.':
+      'يستعيد الأغلفة المضمّنة ويسترجع الأغلفة المفقودة أو التالفة من المصادر المحفوظة. يحافظ على أغلفتك المخصصة واختيارات الإزالة.',
+  'Reading playlists…': 'جارٍ قراءة قوائم التشغيل…',
+  'Finishing current cover…': 'جارٍ الانتهاء من الغلاف الحالي…',
+  'Stop after current cover': 'التوقف بعد الغلاف الحالي',
+  'Cover repair complete: {0} updated, {1} skipped, {2} failed.':
+      'اكتمل إصلاح الأغلفة: تم تحديث {0} وتخطّي {1} وفشل {2}.',
+  'Cover repair stopped: {0} updated, {1} skipped, {2} failed.':
+      'توقف إصلاح الأغلفة: تم تحديث {0} وتخطّي {1} وفشل {2}.',
+  'Cover repair failed': 'فشل إصلاح الأغلفة',
 
   "Collapse sidebar": "تصغير الشريط الجانبي",
   "Expand sidebar": "توسيع الشريط الجانبي",

@@ -18,11 +18,11 @@ class ViceCityTitle extends StatelessWidget {
       return Text(text, style: style);
     }
     return Image.asset(
-      'assets/themes/vice_city/title-${title.toLowerCase()}.png',
+      'assets/themes/vice_city/title-${title.toLowerCase().replaceAll(' ', '-')}.png',
       height: MediaQuery.textScalerOf(context).scale(style?.fontSize ?? 18),
       fit: BoxFit.contain,
       alignment: AlignmentDirectional.centerStart,
-      color: theme.colorScheme.onSurface,
+      color: style?.color ?? theme.colorScheme.onSurface,
       semanticLabel: text,
       filterQuality: FilterQuality.medium,
     );

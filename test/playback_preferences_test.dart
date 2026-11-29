@@ -106,6 +106,24 @@ void main() {
     expect(restored.selectPreset(EqualizerPreset.custom).gainsDb, [0, 0, 0, 5, 0]);
   });
 
+  test('rate presets persist by track with linked playback and preserve the manual settings', () async {
+    const track = 'https://www.youtube.com/watch?v=abcdefghijk';
+    var store = await PlaybackPreferenceStore.load();
+    final settings = PlaybackAdjustments(speed: 1.4, pitch: 0.9, ratePreset: PlaybackRatePreset.nightcore);
+    await store.saveAdjustments(track, settings);
+    await store.saveTrackVolume(track, 20);
+
+    store = await PlaybackPreferenceStore.load();
+    final restored = store.adjustmentsFor(track);
+    expect((restored.ratePreset, restored.speed, restored.pitch), (PlaybackRatePreset.nightcore, 1.25, 1.25));
+    expect(restored.volumePercent, 20);
+    final slowed = restored.copyWith(ratePreset: PlaybackRatePreset.daycore);
+    expect((slowed.speed, slowed.pitch), (.8, .8));
+    final manual = slowed.copyWith(ratePreset: PlaybackRatePreset.manual);
+    expect((manual.speed, manual.pitch), (1.4, .9));
+    expect(store.adjustmentsFor('https://www.youtube.com/watch?v=lmnopqrstuv').ratePreset, PlaybackRatePreset.manual);
+  });
+
   test('v1 bass preferences migrate to a two-band custom equalizer', () async {
     SharedPreferences.setMockInitialValues({
       'per_track_playback_settings_v1': '{"c:\\\\music\\\\old.mp3":{"speed":1.0,"pitch":1.0,"bass":0.6}}',

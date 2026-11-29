@@ -377,6 +377,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
   Timer? _volumeSaveTimer;
   final ValueNotifier<double> speedNotifier = ValueNotifier<double>(1.0);
   final ValueNotifier<double> pitchNotifier = ValueNotifier<double>(1.0);
+  final playbackRatePresetNotifier = ValueNotifier(PlaybackRatePreset.manual);
   final ValueNotifier<EqualizerSettings> equalizerNotifier = ValueNotifier<EqualizerSettings>(EqualizerSettings.flat);
   final ValueNotifier<bool> equalizerSupportedNotifier = ValueNotifier<bool>(Platform.isAndroid || Platform.isWindows);
   final ValueNotifier<bool> crossfadeEnabledNotifier = ValueNotifier<bool>(false);
@@ -2275,7 +2276,12 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       final equalizer = encodedEqualizer == null
           ? EqualizerSettings.fromLegacyBass(prefs.getDouble('last_bass_boost') ?? 0)
           : EqualizerSettings.fromJson(jsonDecode(encodedEqualizer));
-      _globalPlaybackAdjustments = PlaybackAdjustments(speed: speed, pitch: pitch, equalizer: equalizer);
+      _globalPlaybackAdjustments = PlaybackAdjustments(
+        speed: speed,
+        pitch: pitch,
+        equalizer: equalizer,
+        ratePreset: PlaybackRatePreset.fromStorage(prefs.getString('last_playback_rate_preset')),
+      );
 
       final scopeName = prefs.getString('playback_settings_scope');
       playbackSettingsScopeNotifier.value = PlaybackSettingsScope.values.firstWhere(
@@ -2589,8 +2595,9 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       _globalPlaybackAdjustments = adjustments.copyWith(volumePercent: 0);
       final prefs = await SharedPreferences.getInstance();
       await Future.wait([
-        prefs.setDouble('last_speed', adjustments.speed),
-        prefs.setDouble('last_pitch', adjustments.pitch),
+        prefs.setDouble('last_speed', adjustments.manualSpeed),
+        prefs.setDouble('last_pitch', adjustments.manualPitch),
+        prefs.setString('last_playback_rate_preset', adjustments.ratePreset.name),
         prefs.setString('last_equalizer_settings_v1', jsonEncode(adjustments.equalizer.toJson())),
         // Keep the legacy scalar for one release so downgrades remain usable.
         prefs.setDouble('last_bass_boost', adjustments.equalizer.legacyBassEquivalent),
@@ -2610,12 +2617,15 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
   );
 
   Future<void> _applyPlaybackAdjustments(PlaybackAdjustments adjustments, {required bool persist}) {
-    final normalized = PlaybackAdjustments(
-      speed: adjustments.speed.clamp(0.5, 2.0),
-      pitch: adjustments.pitch.clamp(0.5, 2.0),
-      equalizer: adjustments.equalizer,
-      volumePercent: adjustments.volumePercent,
+    final normalized = adjustments.copyWith(
+      speed: adjustments.manualSpeed.clamp(0.5, 2.0),
+      pitch: adjustments.manualPitch.clamp(0.5, 2.0),
     );
+    if (_crossfadeInProgress && normalized.ratePreset != _requestedPlaybackAdjustments.ratePreset) {
+      _crossfadeGeneration++;
+      _crossfadeInProgress = false;
+      _transitionVolumeMultiplier = 1.0;
+    }
     _requestedPlaybackAdjustments = normalized;
     final persistenceScope = playbackSettingsScopeNotifier.value;
     final persistenceTrackId = mediaItem.value?.id;
@@ -2657,6 +2667,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     }
     speedNotifier.value = normalized.speed;
     pitchNotifier.value = normalized.pitch;
+    playbackRatePresetNotifier.value = normalized.ratePreset;
     equalizerNotifier.value = normalized.equalizer;
     _equalizerEffectApplied = equalizerApplied;
     if (persist) {
@@ -3329,6 +3340,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     trackVolumePercentNotifier.value = adjustments.volumePercent;
     speedNotifier.value = adjustments.speed;
     pitchNotifier.value = adjustments.pitch;
+    playbackRatePresetNotifier.value = adjustments.ratePreset;
     equalizerNotifier.value = adjustments.equalizer;
     _requestedPlaybackAdjustments = adjustments;
     trackTransitionNotifier.value = TrackTransitionState(
@@ -3687,21 +3699,27 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
   }
 
   @override
-  Future<void> setSpeed(double speed) async {
-    if (_syncControlLocked) return;
+  Future<void> setSpeed(double speed) => _setManualPlaybackRate(speed: speed);
 
+  Future<void> setPitch(double pitch) => _setManualPlaybackRate(pitch: pitch);
+
+  Future<void> _setManualPlaybackRate({double? speed, double? pitch}) async {
+    final current = _requestedPlaybackAdjustments;
+    // A remote Sync host can still set the peer's effective rates.
+    if (_syncControlLocked || (current.ratePreset != PlaybackRatePreset.manual && _syncCommandDepth == 0)) return;
     await _applyPlaybackAdjustments(
-      _requestedPlaybackAdjustments.copyWith(speed: speed.clamp(0.5, 2.0)),
+      current.copyWith(
+        speed: speed ?? current.speed,
+        pitch: pitch ?? current.pitch,
+        ratePreset: PlaybackRatePreset.manual,
+      ),
       persist: true,
     );
   }
 
-  Future<void> setPitch(double pitch) async {
-    if (_syncControlLocked) return;
-    await _applyPlaybackAdjustments(
-      _requestedPlaybackAdjustments.copyWith(pitch: pitch.clamp(0.5, 2.0)),
-      persist: true,
-    );
+  Future<void> setPlaybackRatePreset(PlaybackRatePreset preset) async {
+    if (_syncControlLocked || preset == _requestedPlaybackAdjustments.ratePreset) return;
+    await _applyPlaybackAdjustments(_requestedPlaybackAdjustments.copyWith(ratePreset: preset), persist: true);
   }
 
   Future<void> setEqualizer(EqualizerSettings settings, {bool persist = true}) async {
@@ -3713,7 +3731,10 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
   /// transition. New UI uses [setEqualizer].
   Future<void> setBassBoost(double strength) => setEqualizer(EqualizerSettings.fromLegacyBass(strength));
 
-  Future<void> resetPlaybackAdjustments() => _applyPlaybackAdjustments(PlaybackAdjustments.neutral, persist: true);
+  Future<void> resetPlaybackAdjustments() async {
+    if (_syncControlLocked) return;
+    await _applyPlaybackAdjustments(PlaybackAdjustments.neutral, persist: true);
+  }
 
   // ─── loadTrack ────────────────────────────────────────────────────
   Future<void> loadTrack(
@@ -4742,8 +4763,9 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     final prefs = await SharedPreferences.getInstance();
     await Future.wait([
       prefs.setDouble('last_volume', volumeNotifier.value),
-      prefs.setDouble('last_speed', _globalPlaybackAdjustments.speed),
-      prefs.setDouble('last_pitch', _globalPlaybackAdjustments.pitch),
+      prefs.setDouble('last_speed', _globalPlaybackAdjustments.manualSpeed),
+      prefs.setDouble('last_pitch', _globalPlaybackAdjustments.manualPitch),
+      prefs.setString('last_playback_rate_preset', _globalPlaybackAdjustments.ratePreset.name),
       prefs.setString('last_equalizer_settings_v1', jsonEncode(_globalPlaybackAdjustments.equalizer.toJson())),
       prefs.setDouble('last_bass_boost', _globalPlaybackAdjustments.equalizer.legacyBassEquivalent),
       prefs.setString('last_loop_mode', currentLoopMode.name),
@@ -4754,7 +4776,11 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     final current = mediaItem.value;
     if (current != null) {
       if (playbackSettingsScopeNotifier.value == PlaybackSettingsScope.perTrack) {
-        await (await _playbackPreferenceStore).saveAdjustments(current.id, _currentAdjustments, preserveVolume: true);
+        await (await _playbackPreferenceStore).saveAdjustments(
+          current.id,
+          _requestedPlaybackAdjustments,
+          preserveVolume: true,
+        );
       }
       await _saveTrack(current.id, current.title, current.artist ?? 'Unknown Artist');
     }
@@ -4994,6 +5020,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     trackVolumePercentNotifier.dispose();
     speedNotifier.dispose();
     pitchNotifier.dispose();
+    playbackRatePresetNotifier.dispose();
     equalizerNotifier.dispose();
     equalizerSupportedNotifier.dispose();
     crossfadeEnabledNotifier.dispose();

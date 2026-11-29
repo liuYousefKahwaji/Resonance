@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:resonance/screens/player/standalone_player_screen.dart';
 import 'package:resonance/widgets/player/vinyl_disc.dart';
 
@@ -58,5 +61,66 @@ void main() {
     expect(standaloneVinylCompositionShift(300, -1), 0);
     expect(standaloneVinylCompositionShift(300, 1), 39);
     expect(standaloneVinylCompositionShift(300, 2), 39);
+  });
+
+  testWidgets('wide and tall covers fill the same square without changing the vinyl layout', (tester) async {
+    final folder = Directory.systemTemp.createTempSync('resonance-artwork-test-');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    File writeArt(String name, int width, int height) =>
+        File('${folder.path}/$name.png')..writeAsBytesSync(img.encodePng(img.Image(width: width, height: height)));
+    final wide = writeArt('wide', 160, 90);
+    final tall = writeArt('tall', 80, 120);
+    final artwork = ValueNotifier<Uri?>(null);
+    addTearDown(artwork.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 338,
+              height: 260,
+              child: ValueListenableBuilder<Uri?>(
+                valueListenable: artwork,
+                builder: (context, uri, _) => StandaloneArtworkVinylReveal(
+                  item: MediaItem(id: 'track.mp3', title: 'Track', artUri: uri),
+                  isPlaying: false,
+                  amplitudeProvider: () => 0,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final cover = find.byKey(standaloneArtworkCoverKey);
+    final stage = find.byKey(standaloneArtworkRevealKey);
+    final context = tester.element(cover);
+    expect(tester.getSize(cover), const Size.square(260));
+
+    await tester.runAsync(
+      () => Future.wait([
+        precacheImage(FileImage(File.fromUri(wide.uri)), context),
+        precacheImage(FileImage(File.fromUri(tall.uri)), context),
+      ]),
+    );
+    artwork.value = wide.uri;
+    await tester.pump();
+    final image = find.descendant(of: cover, matching: find.byType(Image));
+    expect(tester.getSize(cover), const Size.square(260));
+    expect(tester.widget<Image>(image).fit, BoxFit.cover);
+
+    await tester.tap(stage);
+    await tester.pumpAndSettle();
+    final stageRect = tester.getRect(stage);
+    final revealed = tester.getRect(cover).expandToInclude(tester.getRect(find.byKey(standaloneVinylKey)));
+    expect(revealed.left, greaterThanOrEqualTo(stageRect.left));
+    expect(revealed.right, lessThanOrEqualTo(stageRect.right));
+    expect(tester.getSize(cover), const Size.square(260));
+
+    artwork.value = tall.uri;
+    await tester.pump();
+    expect(tester.getSize(cover), const Size.square(260));
+    expect(tester.widget<Image>(image).fit, BoxFit.cover);
+    expect(tester.takeException(), isNull);
   });
 }
