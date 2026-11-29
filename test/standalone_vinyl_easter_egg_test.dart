@@ -63,6 +63,30 @@ void main() {
     expect(standaloneVinylCompositionShift(300, 2), 39);
   });
 
+  testWidgets('the full player decodes a direct high-resolution cover beyond thumbnail size', (tester) async {
+    final artwork = Uri.parse('https://i.ytimg.com/vi/abcdefghijk/maxresdefault.jpg');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox(
+            width: 416,
+            height: 320,
+            child: StandaloneArtworkVinylReveal(
+              item: MediaItem(id: 'download.webm', title: 'Downloaded track', artUri: artwork),
+              isPlaying: false,
+              amplitudeProvider: () => 0,
+            ),
+          ),
+        ),
+      ),
+    );
+    final cover = find.descendant(of: find.byKey(standaloneArtworkCoverKey), matching: find.byType(Image));
+    final provider = tester.widget<Image>(cover).image as ResizeImage;
+    expect(provider.width, 1200);
+    expect(provider.height, 1200);
+    expect(provider.policy, ResizeImagePolicy.fit);
+  });
+
   testWidgets('wide and tall covers fill the same square without changing the vinyl layout', (tester) async {
     final folder = Directory.systemTemp.createTempSync('resonance-artwork-test-');
     addTearDown(() => folder.deleteSync(recursive: true));

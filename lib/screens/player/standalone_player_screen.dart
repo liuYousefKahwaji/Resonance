@@ -1954,7 +1954,8 @@ class _LargeArtwork extends StatelessWidget {
         : uri != null && (uri.scheme == 'http' || uri.scheme == 'https')
         ? ProgressiveNetworkArtwork(
             url: uri.toString(),
-            lowCacheSize: 320,
+            // A saved cover URL may already be the highest-quality variant.
+            lowCacheSize: 1200,
             fallback: _ArtworkFallback(primary: primary),
           )
         : _ArtworkFallback(primary: primary);
