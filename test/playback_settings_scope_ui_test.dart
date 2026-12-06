@@ -17,13 +17,21 @@ void main() {
     );
     await tester.tap(find.byTooltip('Playback Settings'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Per track'));
+    await tester.pumpAndSettle();
     expect(find.text('First song'), findsOneWidget);
-    final slider = tester.widget<Slider>(find.byKey(const Key('track-volume-slider')));
+    final volumeSlider = find.byKey(const Key('track-volume-slider'));
+    await tester.ensureVisible(volumeSlider);
+    final slider = tester.widget<Slider>(volumeSlider);
     slider.onChanged!(65);
     await tester.pump();
     expect(find.text('+65%'), findsOneWidget);
-    await tester.tap(find.text('Per track'));
-    await tester.pumpAndSettle();
+    expect(handler.trackVolumePercentNotifier.value, 65);
+    await tester.tap(find.byTooltip('Increase track volume'));
+    await tester.pump();
+    expect(handler.trackVolumePercentNotifier.value, 70);
+    await tester.tap(find.byTooltip('Decrease track volume'));
+    await tester.pump();
     expect(handler.trackVolumePercentNotifier.value, 65);
     handler.volumeNotifier.value = 1.5;
     await tester.pump();
@@ -39,6 +47,8 @@ void main() {
     expect(handler.trackVolumePercentNotifier.value, 0);
   });
   testWidgets('quick playback settings changes scope and refreshes active values', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final handler = _FakePlayerHandler();
     await tester.pumpWidget(
       Provider<PlayerHandler>.value(
@@ -52,16 +62,69 @@ void main() {
 
     expect(find.byKey(const Key('playback-scope-selector')), findsOneWidget);
     expect(find.text('All tracks'), findsOneWidget);
-    expect(find.text('1.0x'), findsNWidgets(2));
+    expect(find.byKey(const Key('playback-speed-slider')), findsNothing);
 
     await tester.tap(find.text('Per track'));
     await tester.pumpAndSettle();
 
     expect(handler.playbackSettingsScopeNotifier.value, PlaybackSettingsScope.perTrack);
+    expect(find.text('Remember these settings separately for each track.'), findsOneWidget);
+    await tester.tap(find.text('Manual controls'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AppBar), findsOneWidget);
+    expect(find.byKey(const Key('track-volume-slider')), findsNothing);
+    expect(
+      tester.getTopLeft(find.text('Sound Effects')).dx,
+      greaterThan(tester.getTopRight(find.byKey(const Key('playback-speed-slider'))).dx),
+    );
     expect(find.text('1.4x'), findsOneWidget);
     expect(find.text('0.9x'), findsOneWidget);
-    expect(find.text('Remember these settings separately for each track.'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('preset groups are independent and manual controls combine reverb and 8D', (tester) async {
+    final handler = _FakePlayerHandler();
+    await tester.pumpWidget(
+      Provider<PlayerHandler>.value(
+        value: handler,
+        child: const MaterialApp(home: Scaffold(body: PlaybackSettings())),
+      ),
+    );
+    await tester.tap(find.byTooltip('Playback Settings'));
+    await tester.pumpAndSettle();
+
+    Future<void> select(String key, String label) async {
+      await tester.tap(find.byKey(Key(key)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    await select('playback-rate-preset', 'Daycore');
+    await select('playback-eq-preset', 'Bass Boost');
+    await select('playback-sound-effects', 'Hall');
+    expect(handler.playbackRatePresetNotifier.value, PlaybackRatePreset.daycore);
+    expect(handler.equalizerNotifier.value.preset, EqualizerPreset.bassBoost);
+    expect(handler.soundEffectsNotifier.value.reverb, ReverbMode.hall);
+    expect(find.byKey(const Key('playback-speed-slider')), findsNothing);
+
+    await tester.tap(find.text('Manual controls'));
+    await tester.pumpAndSettle();
+    final orbitSwitch = find.widgetWithText(SwitchListTile, '8D Audio');
+    await tester.ensureVisible(orbitSwitch);
+    await tester.tap(orbitSwitch);
+    await tester.pumpAndSettle();
+    expect(handler.soundEffectsNotifier.value.hasReverb, isTrue);
+    expect(handler.soundEffectsNotifier.value.hasOrbit, isTrue);
+    expect(find.text('8D speed'), findsOneWidget);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Hall + 8D Audio'), findsOneWidget);
+    await select('playback-sound-effects', 'Off');
+    expect(handler.soundEffectsNotifier.value.isActive, isFalse);
+    expect(handler.equalizerNotifier.value.preset, EqualizerPreset.bassBoost);
+    expect(handler.playbackRatePresetNotifier.value, PlaybackRatePreset.daycore);
   });
 
   testWidgets('Nightcore and Daycore lock both sliders and Manual restores their previous values', (tester) async {
@@ -81,22 +144,37 @@ void main() {
     final selector = find.byKey(const Key('playback-rate-preset'));
     Slider speed() => tester.widget(find.byKey(const Key('playback-speed-slider')));
     Slider pitch() => tester.widget(find.byKey(const Key('playback-pitch-slider')));
+    IconButton stepButton(String tooltip) =>
+        tester.widget(find.byWidgetPredicate((widget) => widget is IconButton && widget.tooltip == tooltip));
     for (final (name, rate) in [('Nightcore', 1.25), ('Daycore', .8)]) {
       await tester.tap(selector);
       await tester.pumpAndSettle();
       await tester.tap(find.text(name).last);
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Manual controls'));
+      await tester.pumpAndSettle();
       expect(speed().onChanged, isNull);
       expect(pitch().onChanged, isNull);
+      expect(stepButton('Increase speed').onPressed, isNull);
+      expect(stepButton('Decrease pitch').onPressed, isNull);
       expect((speed().value, pitch().value), (rate, rate));
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
     }
     await tester.tap(selector);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Manual').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Manual controls'));
+    await tester.pumpAndSettle();
     expect(speed().onChanged, isNotNull);
     expect(pitch().onChanged, isNotNull);
     expect((speed().value, pitch().value), (1.4, .9));
+    await tester.tap(find.byTooltip('Increase speed'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Decrease pitch'));
+    await tester.pump();
+    expect((speed().value, pitch().value), (1.5, .8));
     expect(tester.takeException(), isNull);
   });
 }
@@ -118,6 +196,17 @@ class _FakePlayerHandler extends Fake implements PlayerHandler {
 
   @override
   final playbackRatePresetNotifier = ValueNotifier(PlaybackRatePreset.manual);
+  @override
+  final soundEffectsNotifier = ValueNotifier(const SoundEffectsSettings());
+  @override
+  final soundEffectsAvailableNotifier = ValueNotifier(true);
+  @override
+  final equalizerSupportedNotifier = ValueNotifier(true);
+  @override
+  Future<void> setSoundEffects(SoundEffectsSettings effects) async => soundEffectsNotifier.value = effects;
+  @override
+  Future<void> setEqualizer(EqualizerSettings settings, {bool persist = true}) async =>
+      equalizerNotifier.value = settings;
 
   double _manualSpeed = 1;
   double _manualPitch = 1;

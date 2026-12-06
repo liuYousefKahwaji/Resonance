@@ -1,0 +1,93 @@
+// just_audio 0.9.46 exposes session effects but has no PCM processor hook.
+// Build from a generated copy. The package cache stays unmodified, and exact
+// anchors make a changed upstream player fail visibly during a dependency update.
+def androidPlayer = rootProject.project(':just_audio')
+def patchScript = rootProject.file('just_audio_effects/patch.gradle')
+def processor = rootProject.file('just_audio_effects/ResonanceSoundProcessor.java')
+
+androidPlayer.pluginManager.withPlugin('com.android.library') {
+    def javaSources = androidPlayer.layout.projectDirectory.dir('src/main/java')
+    def output = androidPlayer.layout.buildDirectory.dir('generated/resonance/audio_player')
+    def prepare = androidPlayer.tasks.register('prepareResonanceSoundEffects') {
+        inputs.dir(javaSources)
+        inputs.file(patchScript)
+        inputs.file(processor)
+        outputs.dir(output)
+        doLast {
+            def destination = output.get().asFile
+            androidPlayer.sync {
+                from(javaSources)
+                from(processor) { into('com/ryanheise/just_audio') }
+                into(destination)
+            }
+
+            def edit = { File file, List<List<String>> substitutions ->
+                String source = file.getText('UTF-8').replace('\r\n', '\n')
+                substitutions.each { pair ->
+                    int anchor = source.indexOf(pair[0])
+                    if (anchor < 0 || source.indexOf(pair[0], anchor + pair[0].length()) >= 0) {
+                        throw new GradleException("Could not patch ${file.name}; check the just_audio 0.9.46 integration.")
+                    }
+                    source = source.replace(pair[0], pair[1])
+                }
+                file.setText(source, 'UTF-8')
+            }
+            def packageDir = new File(destination, 'com/ryanheise/just_audio')
+            edit(new File(packageDir, 'AudioPlayer.java'), [
+                ['    private ExoPlayer player;', '''    private ExoPlayer player;
+    private final ResonanceSoundProcessor resonanceEffect = new ResonanceSoundProcessor();
+
+    boolean setResonanceSoundEffect(int sessionId, String reverb, double reverbIntensity,
+            boolean orbitEnabled, double orbitIntensity, double orbitSpeed) {
+        if (player == null || audioSessionId == null || audioSessionId != sessionId) return false;
+        if (!resonanceEffect.select(reverb, reverbIntensity, orbitEnabled, orbitIntensity, orbitSpeed)) return false;
+        TrackSelectionParameters parameters = player.getTrackSelectionParameters();
+        int mode = resonanceEffect.isRequested() ? AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                : AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED;
+        if (parameters.audioOffloadPreferences.audioOffloadMode != mode) {
+            player.setTrackSelectionParameters(parameters.buildUpon()
+                    .setAudioOffloadPreferences(parameters.audioOffloadPreferences.buildUpon()
+                            .setAudioOffloadMode(mode)
+                            .build())
+                    .build());
+        }
+        return true;
+    }'''],
+                ['new ExoPlayer.Builder(context);', '''new ExoPlayer.Builder(context,
+                    ResonanceSoundProcessor.renderers(context, resonanceEffect));'''],
+            ])
+            edit(new File(packageDir, 'MainMethodCallHandler.java'), [
+                ['        case "disposePlayer": {', '''        case "setResonanceSoundEffect": {
+            Integer sessionId = call.argument("audioSessionId");
+            String reverb = call.argument("reverb");
+            Number reverbIntensity = call.argument("reverbIntensity");
+            Boolean orbitEnabled = call.argument("orbitEnabled");
+            Number orbitIntensity = call.argument("orbitIntensity");
+            Number orbitSpeed = call.argument("orbitSpeed");
+            if (sessionId != null && sessionId > 0 && reverbIntensity != null
+                    && orbitEnabled != null && orbitIntensity != null && orbitSpeed != null) {
+                for (AudioPlayer player : players.values()) {
+                    if (player.setResonanceSoundEffect(sessionId, reverb, reverbIntensity.doubleValue(),
+                            orbitEnabled, orbitIntensity.doubleValue(), orbitSpeed.doubleValue())) {
+                        result.success(true);
+                        return;
+                    }
+                }
+            }
+            result.success(false);
+            break;
+        }
+        case "disposePlayer": {'''],
+            ])
+        }
+    }
+
+    androidPlayer.extensions.getByName('android').sourceSets.main.java.setSrcDirs([output])
+    // Compile, annotation extraction, and lint all read this source set.
+    androidPlayer.tasks.matching { task ->
+        task.name == 'preBuild' ||
+                task instanceof JavaCompile ||
+                task.name ==~ /extract.*Annotations/ ||
+                task.name ==~ /(?:generate.*LintModel|lintAnalyze.*|lintVitalAnalyze.*)/
+    }.configureEach { dependsOn(prepare) }
+}

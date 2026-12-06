@@ -7,6 +7,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+apply(from = rootProject.file("just_audio_effects/patch.gradle"))
+
 val updateTest = (project.findProperty("dart-defines") as? String).orEmpty().split(",").any {
     runCatching { String(Base64.getDecoder().decode(it)) == "RESONANCE_UPDATE_TEST=true" }.getOrDefault(false)
 }

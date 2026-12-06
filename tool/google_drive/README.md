@@ -193,9 +193,9 @@ Set repository Actions secret:
 
 - `GOOGLE_DRIVE_WINDOWS_CLIENT_SECRET`: Desktop installed client value.
 
-The workflow writes a temporary defines file without printing values. Missing
-configuration leaves Drive unavailable rather than failing unrelated builds;
-partially configured Windows fields fail clearly. Changing only Actions
+The workflow writes a temporary defines file without printing values. Official
+Android publication requires the Android client ID. Local builds, forks and dry
+runs can omit it. Partially configured Windows fields fail clearly. Changing only Actions
 configuration does not change the source tree used by artifact reuse: use a
 manual dry run with **force_rebuild**, and publish a fresh app version for users.
 Do not republish unchanged-version assets just to add OAuth definitions.

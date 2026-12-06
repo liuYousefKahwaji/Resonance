@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:resonance/core/audio/playback_range.dart';
+import 'package:resonance/core/audio/multi_cut.dart';
 import 'dart:io';
 import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
@@ -51,6 +52,9 @@ class BackupService {
     'last_volume',
     'last_speed',
     'last_pitch',
+    'last_sound_effect',
+    'last_sound_effect_intensity',
+    'last_sound_effects_v1',
     'last_equalizer_settings_v1',
     'last_bass_boost',
     'last_loop_mode',
@@ -241,7 +245,7 @@ class BackupService {
         }
         if (entry.key == 'per_track_playback_ranges_v1' &&
             (!(value as Map).keys.every((key) => key is String && !key.startsWith('http')) ||
-                !value.values.every(PlaybackRange.validJson))) {
+                !value.values.every((edit) => PlaybackRange.validJson(edit) || MultiCut.fromJson(edit) != null))) {
           throw const FormatException('Invalid playback ranges');
         }
         if (entry.key == ListeningStatistics.storageKey) ListeningStatistics.validateData(value as Map);

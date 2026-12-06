@@ -1,4 +1,7 @@
 import 'package:resonance/core/audio/windows_audio_filter.dart';
+import 'package:resonance/core/audio/multi_cut.dart';
+import 'package:resonance/core/audio/multi_cut_renderer.dart';
+import 'package:resonance/platform/android/android_sound_effects.dart';
 import 'package:resonance/services/track_artwork_service.dart';
 import 'package:resonance/core/audio/playback_failure.dart';
 import 'package:resonance/core/audio/playback_session.dart';
@@ -306,18 +309,43 @@ bool restoredTrackIsExternal({required bool? persistedValue, required bool track
 String buildWindowsAudioFilter(PlaybackAdjustments adjustments) {
   final tempoScale = (adjustments.speed / adjustments.pitch).clamp(0.25, 4.0);
   final pitchCorrection = (tempoScale - 1).abs() < 0.00001 ? '' : 'scaletempo:scale=${tempoScale.toStringAsFixed(8)}';
-  if (!adjustments.equalizer.isActive) return pitchCorrection;
-  final filters = List<String>.generate(equalizerBandFrequencies.length, (index) {
-    final frequency = equalizerBandFrequencies[index].toStringAsFixed(0);
-    final gain = adjustments.equalizer.gainsDb[index].toStringAsFixed(2);
-    return 'equalizer=f=$frequency:t=q:w=0.70:g=$gain';
-  }).join(',');
+  final effects = adjustments.effects;
+  final filters = [
+    if (adjustments.equalizer.isActive)
+      for (var index = 0; index < equalizerBandFrequencies.length; index++)
+        'equalizer=f=${equalizerBandFrequencies[index].toStringAsFixed(0)}:t=q:w=0.70:g=${adjustments.equalizer.gainsDb[index].toStringAsFixed(2)}',
+    if (effects.hasReverb) _windowsReverbGraph(effects),
+    if (effects.hasOrbit) ...[
+      'aformat=channel_layouts=stereo',
+      'apulsator=mode=sine:amount=${(.82 * effects.orbitIntensity).toStringAsFixed(4)}:'
+          'offset_l=0:offset_r=0.5:timing=hz:hz=${(.18 * effects.orbitSpeed).toStringAsFixed(3)}',
+    ],
+  ];
+  if (filters.isEmpty) return pitchCorrection;
+  if (effects.isActive) {
+    filters.add('alimiter=limit=0.98:attack=2:release=35:level=0:latency=1');
+  }
   return [
     if (pitchCorrection.isNotEmpty) pitchCorrection,
     'format=format=floatp',
-    'lavfi=[$filters]',
+    'lavfi=[${filters.join(',')}]',
     'format=format=float',
   ].join(',');
+}
+
+String _windowsReverbGraph(SoundEffectsSettings effects) {
+  final hall = effects.reverb == ReverbMode.hall;
+  // Keep the dry path at unity. High-pass the reflections so bass does not
+  // pile up, and diffuse them in two stages. End with the dry track's clock.
+  final early = hall
+      ? 'aecho=in_gain=0:out_gain=1:delays=23|31|43|59|83|107:decays=.63|.55|.48|.38|.31|.26'
+      : 'aecho=in_gain=0:out_gain=1:delays=11|17|26|38|54|73:decays=.66|.55|.44|.33|.25|.18';
+  final late = hall
+      ? 'aecho=in_gain=1:out_gain=1:delays=37|71|113|167|229|313|437:decays=.52|.40|.31|.23|.16|.11|.07'
+      : 'aecho=in_gain=1:out_gain=1:delays=19|37|67|101|151:decays=.42|.32|.21|.13|.08';
+  return 'asplit[dry][wet];[wet]highpass=f=170,lowpass=f=4600,volume=0.1,$early,$late,'
+      'volume=${(effects.reverbIntensity * 10).toStringAsFixed(4)}[reflections];'
+      '[dry][reflections]amix=inputs=2:duration=first:normalize=0';
 }
 
 @visibleForTesting
@@ -378,6 +406,8 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
   final ValueNotifier<double> speedNotifier = ValueNotifier<double>(1.0);
   final ValueNotifier<double> pitchNotifier = ValueNotifier<double>(1.0);
   final playbackRatePresetNotifier = ValueNotifier(PlaybackRatePreset.manual);
+  final soundEffectsNotifier = ValueNotifier(const SoundEffectsSettings());
+  final soundEffectsAvailableNotifier = ValueNotifier<bool>(true);
   final ValueNotifier<EqualizerSettings> equalizerNotifier = ValueNotifier<EqualizerSettings>(EqualizerSettings.flat);
   final ValueNotifier<bool> equalizerSupportedNotifier = ValueNotifier<bool>(Platform.isAndroid || Platform.isWindows);
   final ValueNotifier<bool> crossfadeEnabledNotifier = ValueNotifier<bool>(false);
@@ -837,12 +867,16 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
   bool _windowsIsCompleted = false;
   PlaybackRange _activePlaybackRange = PlaybackRange.full;
   final playbackRangeNotifier = ValueNotifier<PlaybackRange>(PlaybackRange.full);
+  final multiCutNotifier = ValueNotifier<MultiCut?>(null);
+  final _cutRenderer = MultiCutRenderer();
+  final _previewCutRenderer = MultiCutRenderer();
   final playbackRangeRevision = ValueNotifier<int>(0);
   final playbackRangePreviewNotifier = ValueNotifier<PlaybackRangePreviewState?>(null);
   StreamSubscription<Duration>? _rangePreviewPositionSubscription;
   StreamSubscription<dynamic>? _rangePreviewPlayingSubscription;
   StreamSubscription<bool>? _rangePreviewCompletedSubscription;
   PlaybackRange _previewRange = PlaybackRange.full;
+  MultiCut? _previewCut;
   Duration? _originalTrackDuration;
   mk.Player? _rangePreviewWindows;
   AudioPlayer? _rangePreviewAndroid;
@@ -928,7 +962,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     return VoiceChatFrame(
       media: media,
       generation: _loadGeneration,
-      position: currentSourcePosition,
+      position: multiCutNotifier.value == null ? currentSourcePosition : _currentPosition,
       listeningDevice: player.state.audioDevice.name,
       playing: _playbackRequested && player.state.playing && !player.state.completed,
       seekRevision: _voiceChatSeekRevision,
@@ -1234,6 +1268,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
               if (_disposingAudio || !identical(player, _player) || player.androidAudioSessionId != id) return;
               final settings = _requestedPlaybackAdjustments.equalizer;
               final applied = await _applyAndroidEqualizer(player, settings);
+              await _applyAndroidSoundEffects(player, _requestedPlaybackAdjustments);
               if (_disposingAudio || !identical(player, _player) || player.androidAudioSessionId != id) return;
               _equalizerEffectApplied = applied;
               await _applyOutputVolume();
@@ -1620,19 +1655,33 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       ? null
       : (Platform.isWindows ? _activePlaybackRange.durationOf(_windowsDuration) : _player.duration);
 
-  Duration get currentSourcePosition => _activePlaybackRange.source(_currentPosition);
-  PlaybackRange get currentPlaybackRange => _activePlaybackRange;
-  void _setActivePlaybackRange(PlaybackRange range) {
+  Duration get currentSourcePosition => sourcePositionFor(_currentPosition);
+  PlaybackRange get currentPlaybackRange => playbackRangeNotifier.value;
+  PlaybackRange _cutBounds(MultiCut cut) => PlaybackRange(start: cut.sections.first.start, end: cut.sections.last.end);
+
+  void _setActivePlaybackRange(PlaybackRange range, {MultiCut? cut}) {
     _activePlaybackRange = range;
-    playbackRangeNotifier.value = range;
+    multiCutNotifier.value = cut;
+    playbackRangeNotifier.value = cut == null ? range : _cutBounds(cut);
   }
 
-  Future<PlaybackRange> savedPlaybackRangeFor(String path) async => (await _playbackPreferenceStore).rangeFor(path);
-  Duration? get currentSourceDuration => Platform.isWindows
+  Future<MultiCut?> multiCutFor(String path) async => (await _playbackPreferenceStore).multiCutFor(path);
+
+  Future<PlaybackRange> savedPlaybackRangeFor(String path) async {
+    final store = await _playbackPreferenceStore;
+    final cut = store.multiCutFor(path);
+    return cut == null ? store.rangeFor(path) : _cutBounds(cut);
+  }
+
+  Duration? get currentSourceDuration => multiCutNotifier.value != null
+      ? _originalTrackDuration ?? multiCutNotifier.value!.sections.last.end
+      : Platform.isWindows
       ? (_windowsDuration > Duration.zero ? _windowsDuration : _originalTrackDuration)
       : _originalTrackDuration ?? _player.duration;
-  Duration sourcePositionFor(Duration relative) => _activePlaybackRange.source(relative);
+  Duration sourcePositionFor(Duration relative) =>
+      multiCutNotifier.value?.sourcePositionAt(relative) ?? _activePlaybackRange.source(relative);
   Duration relativePositionFor(Duration source) =>
+      multiCutNotifier.value?.editedPositionAt(source) ??
       _activePlaybackRange.relative(source, sourceDuration: currentSourceDuration);
 
   Future<Duration?> originalDurationFor(String path) async {
@@ -1681,6 +1730,34 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     await _reloadActivePlaybackRange(path);
   }
 
+  Future<void> saveMultiCut(String path, MultiCut cut) async {
+    if (_syncControlLocked) return;
+    final selectedGeneration = _loadGeneration;
+    final bounded = cut.bounded(await originalDurationFor(path));
+    if (bounded == null) throw ArgumentError('Multi-Cut sections are outside the source.');
+    await _cutRenderer.render(path, bounded);
+    final store = await _playbackPreferenceStore;
+    if (!await store.saveMultiCut(path, bounded)) throw StateError('Could not save Multi-Cut.');
+    playbackRangeRevision.value++;
+    await store.clearPosition(path);
+    if (selectedGeneration == _loadGeneration) await _reloadActivePlaybackRange(path);
+  }
+
+  Future<(PlaybackRange, MultiCut?, Duration?)> _playbackEditFor(String path) async {
+    final range = await playbackRangeFor(path);
+    final cut = path.startsWith('http://') || path.startsWith('https://') ? null : await multiCutFor(path);
+    Duration? originalDuration;
+    if (cut != null || !range.isFull) {
+      try {
+        originalDuration = await originalDurationFor(path);
+      } catch (_) {}
+    }
+    return (range, cut?.bounded(originalDuration), originalDuration);
+  }
+
+  Future<String> _playbackFileFor(String path, MultiCut? cut) async =>
+      cut == null ? path : (await _cutRenderer.render(path, cut)).path;
+
   Future<void> _reloadActivePlaybackRange(String path) async {
     final selectedGeneration = _loadGeneration;
     final item = mediaItem.value;
@@ -1711,7 +1788,11 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
 
   /// Audition through an isolated backend while the real queue stays paused.
   /// Any normal transport command invalidates preview ownership.
-  Future<void> previewPlaybackRange(String path, PlaybackRange range) async {
+  Future<void> previewPlaybackRange(String path, PlaybackRange range) => _previewPlaybackEdit(path, range);
+
+  Future<void> previewMultiCut(String path, MultiCut cut) => _previewPlaybackEdit(path, PlaybackRange.full, cut: cut);
+
+  Future<void> _previewPlaybackEdit(String path, PlaybackRange range, {MultiCut? cut}) async {
     if (_syncControlLocked || _interruptions.blocked) return;
     final owner = _loadGeneration;
     final previousPreviewGeneration = _rangePreviewGeneration;
@@ -1729,9 +1810,10 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     _rangePreviewOwner = owner;
     _resumeAfterRangePreview = wasPlaying;
     _previewRange = range;
+    _previewCut = cut;
     playbackRangePreviewNotifier.value = PlaybackRangePreviewState(
       path: path,
-      position: range.start,
+      position: cut?.sections.first.start ?? range.start,
       playing: false,
       loading: true,
     );
@@ -1746,39 +1828,47 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     }
 
     try {
+      final mediaPath = cut == null ? path : (await _previewCutRenderer.render(path, cut)).path;
+      if (generation != _rangePreviewGeneration || owner != _loadGeneration) return;
       if (Platform.isWindows) {
         final player = mk.Player();
         _rangePreviewWindows = player;
         _rangePreviewPositionSubscription = player.stream.position.listen(
-          (position) => publish(position, player.state.playing && !player.state.completed),
+          (position) =>
+              publish(cut?.sourcePositionAt(position) ?? position, player.state.playing && !player.state.completed),
         );
         _rangePreviewPlayingSubscription = player.stream.playing.listen(
-          (playing) => publish(player.state.position, playing && !player.state.completed),
+          (playing) => publish(
+            cut?.sourcePositionAt(player.state.position) ?? player.state.position,
+            playing && !player.state.completed,
+          ),
         );
         _rangePreviewCompletedSubscription = player.stream.completed.listen((completed) {
-          if (completed) publish(range.end ?? player.state.duration, false);
+          if (completed) publish(cut?.sections.last.end ?? range.end ?? player.state.duration, false);
         });
         await player.setVolume((volumeNotifier.value * 100).clamp(0, 100));
         await _configureWindowsRange(player, range);
         if (generation != _rangePreviewGeneration || owner != _loadGeneration) return;
-        await player.open(await _buildMediaKitMedia(path, range: range), play: false);
+        await player.open(await _buildMediaKitMedia(mediaPath, range: range), play: false);
         if (generation == _rangePreviewGeneration && owner == _loadGeneration) await player.play();
       } else {
         final player = AudioPlayer(handleInterruptions: false, handleAudioSessionActivation: !Platform.isAndroid);
         _rangePreviewAndroid = player;
         _rangePreviewPositionSubscription = player.positionStream.listen(
-          (position) =>
-              publish(range.source(position), player.playing && player.processingState != ProcessingState.completed),
+          (position) => publish(
+            cut?.sourcePositionAt(position) ?? range.source(position),
+            player.playing && player.processingState != ProcessingState.completed,
+          ),
         );
         _rangePreviewPlayingSubscription = player.playerStateStream.listen(
           (state) => publish(
-            range.source(player.position),
+            cut?.sourcePositionAt(player.position) ?? range.source(player.position),
             state.playing && state.processingState != ProcessingState.completed,
             loading: state.processingState == ProcessingState.loading,
           ),
         );
         await player.setVolume(volumeNotifier.value.clamp(0, 1));
-        await player.setAudioSource(await _buildAudioSource(path, range: range));
+        await player.setAudioSource(await _buildAudioSource(mediaPath, range: range));
         if (Platform.isAndroid && generation == _rangePreviewGeneration && owner == _loadGeneration) {
           final session = _androidAudioSession ?? await AudioSession.instance;
           if (!await session.setActive(true)) throw StateError('Audio focus unavailable.');
@@ -1795,6 +1885,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
 
   Future<void> stopPlaybackRangePreview({bool resume = true}) async {
     final generation = ++_rangePreviewGeneration;
+    _previewCutRenderer.cancelPendingRenders();
     final owner = _rangePreviewOwner;
     final windows = _rangePreviewWindows;
     final android = _rangePreviewAndroid;
@@ -1803,6 +1894,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     _rangePreviewWindows = null;
     _rangePreviewAndroid = null;
     _rangePreviewOwner = null;
+    _previewCut = null;
     _resumeAfterRangePreview = false;
     playbackRangePreviewNotifier.value = null;
     final positionSub = _rangePreviewPositionSubscription;
@@ -1834,7 +1926,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
   Future<void> seekPlaybackRangePreview(Duration sourcePosition) async {
     final generation = _rangePreviewGeneration;
     final range = _previewRange;
-    final relative = range.relative(sourcePosition);
+    final relative = _previewCut?.editedPositionAt(sourcePosition) ?? range.relative(sourcePosition);
     final windows = _rangePreviewWindows;
     final android = _rangePreviewAndroid;
     if (generation != _rangePreviewGeneration) return;
@@ -2276,12 +2368,16 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       final equalizer = encodedEqualizer == null
           ? EqualizerSettings.fromLegacyBass(prefs.getDouble('last_bass_boost') ?? 0)
           : EqualizerSettings.fromJson(jsonDecode(encodedEqualizer));
-      _globalPlaybackAdjustments = PlaybackAdjustments(
-        speed: speed,
-        pitch: pitch,
-        equalizer: equalizer,
-        ratePreset: PlaybackRatePreset.fromStorage(prefs.getString('last_playback_rate_preset')),
-      );
+      final encodedEffects = prefs.getString('last_sound_effects_v1');
+      _globalPlaybackAdjustments = PlaybackAdjustments.fromJson({
+        'speed': speed,
+        'pitch': pitch,
+        'equalizer': equalizer.toJson(),
+        'ratePreset': prefs.getString('last_playback_rate_preset'),
+        if (encodedEffects != null) 'soundEffects': jsonDecode(encodedEffects),
+        'soundEffect': prefs.getString('last_sound_effect'),
+        'effectIntensity': prefs.getDouble('last_sound_effect_intensity'),
+      });
 
       final scopeName = prefs.getString('playback_settings_scope');
       playbackSettingsScopeNotifier.value = PlaybackSettingsScope.values.firstWhere(
@@ -2411,7 +2507,10 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       if (_loadGeneration != generation) return;
       _pendingRestoredTrack = restored;
       final adjustments = (await _playbackPreferenceStore).adjustmentsFor(filePath);
+      final (range, cut, originalDuration) = await _playbackEditFor(filePath);
       if (_loadGeneration != generation) return;
+      _originalTrackDuration = originalDuration;
+      _setActivePlaybackRange(range, cut: cut);
       trackVolumePercentNotifier.value = adjustments.volumePercent;
       mediaItem.add(restored);
       _updatePlaybackState();
@@ -2598,6 +2697,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
         prefs.setDouble('last_speed', adjustments.manualSpeed),
         prefs.setDouble('last_pitch', adjustments.manualPitch),
         prefs.setString('last_playback_rate_preset', adjustments.ratePreset.name),
+        prefs.setString('last_sound_effects_v1', jsonEncode(adjustments.effects.toJson())),
         prefs.setString('last_equalizer_settings_v1', jsonEncode(adjustments.equalizer.toJson())),
         // Keep the legacy scalar for one release so downgrades remain usable.
         prefs.setDouble('last_bass_boost', adjustments.equalizer.legacyBassEquivalent),
@@ -2614,6 +2714,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     pitch: pitchNotifier.value,
     equalizer: equalizerNotifier.value,
     volumePercent: trackVolumePercentNotifier.value,
+    effects: soundEffectsNotifier.value,
   );
 
   Future<void> _applyPlaybackAdjustments(PlaybackAdjustments adjustments, {required bool persist}) {
@@ -2621,7 +2722,10 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       speed: adjustments.manualSpeed.clamp(0.5, 2.0),
       pitch: adjustments.manualPitch.clamp(0.5, 2.0),
     );
-    if (_crossfadeInProgress && normalized.ratePreset != _requestedPlaybackAdjustments.ratePreset) {
+    if (_crossfadeInProgress &&
+        (normalized.ratePreset != _requestedPlaybackAdjustments.ratePreset ||
+            normalized.effects.reverb != _requestedPlaybackAdjustments.effects.reverb ||
+            normalized.effects.orbitEnabled != _requestedPlaybackAdjustments.effects.orbitEnabled)) {
       _crossfadeGeneration++;
       _crossfadeInProgress = false;
       _transitionVolumeMultiplier = 1.0;
@@ -2664,10 +2768,12 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       if (mediaItem.value != null || !normalized.equalizer.isActive) {
         equalizerApplied = await _applyAndroidEqualizer(_player, normalized.equalizer);
       }
+      await _applyAndroidSoundEffects(_player, normalized);
     }
     speedNotifier.value = normalized.speed;
     pitchNotifier.value = normalized.pitch;
     playbackRatePresetNotifier.value = normalized.ratePreset;
+    soundEffectsNotifier.value = normalized.effects;
     equalizerNotifier.value = normalized.equalizer;
     _equalizerEffectApplied = equalizerApplied;
     if (persist) {
@@ -2678,6 +2784,22 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       await _persistPlaybackAdjustments(normalized, scope: persistenceScope, trackId: persistenceTrackId);
     }
     _updatePlaybackState();
+  }
+
+  Future<void> _applyAndroidSoundEffects(
+    AudioPlayer player,
+    PlaybackAdjustments settings, {
+    bool updateSupport = true,
+  }) async {
+    final id = player.androidAudioSessionId;
+    if (!Platform.isAndroid || id == null || id <= 0) return;
+    final applied = await applyAndroidSoundEffect(
+      audioSessionId: id,
+      effects: settings.effects,
+    );
+    if (updateSupport && identical(player, _player) && player.androidAudioSessionId == id) {
+      soundEffectsAvailableNotifier.value = applied || !settings.effects.isActive;
+    }
   }
 
   Future<void> _releaseAndroidEqualizer(AudioPlayer player) async {
@@ -2733,13 +2855,40 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     if (platform is! mk.NativePlayer) return false;
     try {
       await WindowsAudioFilter.apply(platform, buildWindowsAudioFilter(adjustments));
+      if (updateSupport) soundEffectsAvailableNotifier.value = true;
       if (updateSupport) equalizerSupportedNotifier.value = true;
       return adjustments.equalizer.isActive;
     } catch (error) {
+      if (adjustments.effects.isActive) {
+        if (updateSupport) soundEffectsAvailableNotifier.value = false;
+        try {
+          await WindowsAudioFilter.apply(
+            platform,
+            buildWindowsAudioFilter(
+              adjustments.copyWith(
+                effects: const SoundEffectsSettings(),
+                speed: adjustments.speed,
+                pitch: adjustments.pitch,
+                ratePreset: PlaybackRatePreset.manual,
+              ),
+            ),
+          );
+          if (updateSupport) equalizerSupportedNotifier.value = true;
+          return adjustments.equalizer.isActive;
+        } catch (_) {}
+      }
       try {
         await WindowsAudioFilter.apply(
           platform,
-          buildWindowsAudioFilter(adjustments.copyWith(equalizer: EqualizerSettings.flat)),
+          buildWindowsAudioFilter(
+            adjustments.copyWith(
+              equalizer: EqualizerSettings.flat,
+              effects: const SoundEffectsSettings(),
+              speed: adjustments.speed,
+              pitch: adjustments.pitch,
+              ratePreset: PlaybackRatePreset.manual,
+            ),
+          ),
         );
       } catch (_) {}
       debugPrint('[PlayerHandler] Windows equalizer filter unavailable: $error');
@@ -3099,14 +3248,8 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     _attachWindowsPlayer(incoming);
     var adopted = false;
     try {
-      final range = await playbackRangeFor(target.path);
-      Duration? originalDuration;
-      if (!range.isFull) {
-        try {
-          originalDuration = await originalDurationFor(target.path);
-        } catch (_) {}
-      }
-      final media = await _buildMediaKitMedia(target.path, range: range);
+      final (range, cut, originalDuration) = await _playbackEditFor(target.path);
+      final media = await _buildMediaKitMedia(await _playbackFileFor(target.path, cut), range: range);
       if (generation != _crossfadeGeneration) return;
       await _configureWindowsRange(incoming, range);
       await incoming.open(media, play: false);
@@ -3157,7 +3300,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       );
       if (!completed || !identical(outgoing, _windowsPlayer)) return;
 
-      _setActivePlaybackRange(range);
+      _setActivePlaybackRange(range, cut: cut);
       _originalTrackDuration = originalDuration;
       _windowsPlayer = incoming;
       adopted = true;
@@ -3211,14 +3354,8 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     _attachJustAudioPlayer(incoming);
     var adopted = false;
     try {
-      final range = await playbackRangeFor(target.path);
-      Duration? originalDuration;
-      if (!range.isFull) {
-        try {
-          originalDuration = await originalDurationFor(target.path);
-        } catch (_) {}
-      }
-      final source = await _buildAudioSource(target.path, range: range);
+      final (range, cut, originalDuration) = await _playbackEditFor(target.path);
+      final source = await _buildAudioSource(await _playbackFileFor(target.path, cut), range: range);
       if (generation != _crossfadeGeneration) return;
       await incoming.setAudioSource(source);
       await incoming.setSpeed(incomingAdjustments.speed);
@@ -3228,6 +3365,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
         incomingAdjustments.equalizer,
         updateSupport: false,
       );
+      await _applyAndroidSoundEffects(incoming, incomingAdjustments, updateSupport: false);
       final resume = await _incomingResumePosition(target.path, incoming.duration);
       if (resume != null) await incoming.seek(resume);
       await _setJustAudioOutputVolume(
@@ -3273,7 +3411,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       );
       if (!completed || !identical(outgoing, _player)) return;
 
-      _setActivePlaybackRange(range);
+      _setActivePlaybackRange(range, cut: cut);
       _originalTrackDuration = originalDuration;
       _player = incoming;
       _loudnessEnhancer = backend.loudnessEnhancer;
@@ -3341,6 +3479,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     speedNotifier.value = adjustments.speed;
     pitchNotifier.value = adjustments.pitch;
     playbackRatePresetNotifier.value = adjustments.ratePreset;
+    soundEffectsNotifier.value = adjustments.effects;
     equalizerNotifier.value = adjustments.equalizer;
     _requestedPlaybackAdjustments = adjustments;
     trackTransitionNotifier.value = TrackTransitionState(
@@ -3619,6 +3758,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
   @override
   Future<void> stop() async {
     await stopPlaybackRangePreview(resume: false);
+    _cutRenderer.cancelPendingRenders();
     _playbackRequested = false;
     _playbackHealthWatchdog.cancel();
     _cancelPendingSeeks();
@@ -3706,7 +3846,10 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
   Future<void> _setManualPlaybackRate({double? speed, double? pitch}) async {
     final current = _requestedPlaybackAdjustments;
     // A remote Sync host can still set the peer's effective rates.
-    if (_syncControlLocked || (current.ratePreset != PlaybackRatePreset.manual && _syncCommandDepth == 0)) return;
+    if (_syncControlLocked ||
+        (current.ratePreset != PlaybackRatePreset.manual && _syncCommandDepth == 0)) {
+      return;
+    }
     await _applyPlaybackAdjustments(
       current.copyWith(
         speed: speed ?? current.speed,
@@ -3720,6 +3863,11 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
   Future<void> setPlaybackRatePreset(PlaybackRatePreset preset) async {
     if (_syncControlLocked || preset == _requestedPlaybackAdjustments.ratePreset) return;
     await _applyPlaybackAdjustments(_requestedPlaybackAdjustments.copyWith(ratePreset: preset), persist: true);
+  }
+
+  Future<void> setSoundEffects(SoundEffectsSettings effects) async {
+    if (_syncControlLocked || effects == _requestedPlaybackAdjustments.effects) return;
+    await _applyPlaybackAdjustments(_requestedPlaybackAdjustments.copyWith(effects: effects), persist: true);
   }
 
   Future<void> setEqualizer(EqualizerSettings settings, {bool persist = true}) async {
@@ -3888,15 +4036,9 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     if (_loadGeneration != myGen) return;
     final isStream = filePath.startsWith('http://') || filePath.startsWith('https://');
     final adjustments = await _adjustmentsForTrack(filePath);
-    final range = await playbackRangeFor(filePath);
-    Duration? originalDuration;
-    if (!range.isFull) {
-      try {
-        originalDuration = await originalDurationFor(filePath);
-      } catch (_) {}
-    }
+    final (range, cut, originalDuration) = await _playbackEditFor(filePath);
     if (_loadGeneration != myGen) return;
-    _setActivePlaybackRange(range);
+    _setActivePlaybackRange(range, cut: cut);
     _originalTrackDuration = originalDuration;
 
     _currentTrackIsStream = isStream;
@@ -3925,23 +4067,24 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     );
     playbackState.add(
       playbackState.value.copyWith(
-        processingState: isStream ? AudioProcessingState.loading : AudioProcessingState.ready,
+        processingState: isStream || cut != null ? AudioProcessingState.loading : AudioProcessingState.ready,
         playing: false,
       ),
     );
-    playbackVisualNotifier.value = PlaybackVisualState(trackId: filePath, loading: isStream);
+    playbackVisualNotifier.value = PlaybackVisualState(trackId: filePath, loading: isStream || cut != null);
     if (_sessionResumeGeneration != myGen && (isRandom || (isShuffle && _standaloneNeedsShuffleReset))) {
       await shuffleQueue(reset: true);
       if (_loadGeneration != myGen) return;
     }
     _standaloneNeedsShuffleReset = false;
     try {
+      final playbackFile = await _playbackFileFor(filePath, cut);
       if (_loadGeneration != myGen) return;
 
       if (Platform.isWindows) {
         mk.Media media;
         try {
-          media = await _buildMediaKitMedia(filePath, range: range);
+          media = await _buildMediaKitMedia(playbackFile, range: range);
         } catch (e) {
           if (_loadGeneration != myGen) return;
           debugPrint('[PlayerHandler] Failed to build media_kit URI for "$filePath": $e');
@@ -3976,7 +4119,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       } else {
         AudioSource source;
         try {
-          source = await _buildAudioSource(filePath, range: range);
+          source = await _buildAudioSource(playbackFile, range: range);
         } catch (e) {
           if (_loadGeneration != myGen) return;
           debugPrint('[PlayerHandler] Failed to build audio source for "$filePath": $e');
@@ -4766,6 +4909,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       prefs.setDouble('last_speed', _globalPlaybackAdjustments.manualSpeed),
       prefs.setDouble('last_pitch', _globalPlaybackAdjustments.manualPitch),
       prefs.setString('last_playback_rate_preset', _globalPlaybackAdjustments.ratePreset.name),
+      prefs.setString('last_sound_effects_v1', jsonEncode(_globalPlaybackAdjustments.effects.toJson())),
       prefs.setString('last_equalizer_settings_v1', jsonEncode(_globalPlaybackAdjustments.equalizer.toJson())),
       prefs.setDouble('last_bass_boost', _globalPlaybackAdjustments.equalizer.legacyBassEquivalent),
       prefs.setString('last_loop_mode', currentLoopMode.name),
@@ -4995,6 +5139,8 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     await _seekOperations.idle;
     _loadGeneration++;
     _activeTrackLoadGeneration = null;
+    await _previewCutRenderer.close();
+    await _cutRenderer.close();
     await _backendSourceOperations.idle;
     // A neighbor prefetch may still be reading (or initializing) a playlist.
     // Drain that existing read before disposal releases its storage owner.
@@ -5014,6 +5160,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     await _positionController.close();
     await _durationController.close();
     playbackRangeNotifier.dispose();
+    multiCutNotifier.dispose();
     playbackRangeRevision.dispose();
     playbackRangePreviewNotifier.dispose();
     volumeNotifier.dispose();
@@ -5021,6 +5168,8 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     speedNotifier.dispose();
     pitchNotifier.dispose();
     playbackRatePresetNotifier.dispose();
+    soundEffectsNotifier.dispose();
+    soundEffectsAvailableNotifier.dispose();
     equalizerNotifier.dispose();
     equalizerSupportedNotifier.dispose();
     crossfadeEnabledNotifier.dispose();

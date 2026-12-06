@@ -6,16 +6,34 @@ import 'package:flutter/material.dart';
 import 'package:resonance/core/audio/audio_service.dart';
 import 'package:resonance/core/audio/equalizer_settings.dart';
 
-class EqualizerScreen extends StatefulWidget {
+class EqualizerScreen extends StatelessWidget {
   final PlayerHandler handler;
 
   const EqualizerScreen({super.key, required this.handler});
 
   @override
-  State<EqualizerScreen> createState() => _EqualizerScreenState();
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(context.tr('Equalizer'))),
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsetsDirectional.fromSTEB(16, 12, 16, 32),
+        children: [EqualizerControls(handler: handler)],
+      ),
+    ),
+  );
 }
 
-class _EqualizerScreenState extends State<EqualizerScreen> {
+class EqualizerControls extends StatefulWidget {
+  final PlayerHandler handler;
+  final bool showPresets;
+
+  const EqualizerControls({super.key, required this.handler, this.showPresets = true});
+
+  @override
+  State<EqualizerControls> createState() => _EqualizerControlsState();
+}
+
+class _EqualizerControlsState extends State<EqualizerControls> {
   late EqualizerSettings _settings;
   bool _applying = false;
   bool _dragging = false;
@@ -29,7 +47,7 @@ class _EqualizerScreenState extends State<EqualizerScreen> {
   }
 
   @override
-  void didUpdateWidget(covariant EqualizerScreen oldWidget) {
+  void didUpdateWidget(covariant EqualizerControls oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.handler == widget.handler) return;
     _preview?.cancel();
@@ -80,115 +98,103 @@ class _EqualizerScreenState extends State<EqualizerScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(context.tr("Equalizer")),
-        actions: [
-          if (_applying)
-            const Padding(
-              padding: EdgeInsetsDirectional.only(end: 18),
-              child: Center(child: SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))),
-            ),
-        ],
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsetsDirectional.fromSTEB(16, 12, 16, 32),
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              decoration: BoxDecoration(
-                color: colors.surface,
-                borderRadius: resonanceBorderRadius(context, 14),
-                border: Border.all(color: colors.outline),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.equalizer_rounded, color: colors.primary),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(context.tr("Five-band equalizer"), style: TextStyle(fontWeight: FontWeight.w700)),
-                        Text(
-                          context.tr("Adjusts bass, mids and treble for music and streams."),
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: resonanceBorderRadius(context, 14),
+            border: Border.all(color: colors.outline),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.equalizer_rounded, color: colors.primary),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(context.tr("Five-band equalizer"), style: TextStyle(fontWeight: FontWeight.w700)),
+                    Text(
+                      context.tr("Adjusts bass, mids and treble for music and streams."),
+                      style: TextStyle(fontSize: 12),
                     ),
-                  ),
-                  Switch(
-                    value: _settings.enabled,
-                    onChanged: (enabled) => _apply(_settings.copyWith(enabled: enabled)),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 18),
-            Text(context.tr("PRESETS"), style: Theme.of(context).textTheme.labelSmall?.copyWith(letterSpacing: 1.1)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final preset in EqualizerPreset.values.where((preset) => preset != EqualizerPreset.custom))
-                  ChoiceChip(
-                    label: Text(context.tr(preset.label)),
-                    selected: _settings.preset == preset,
-                    onSelected: (_) => _apply(_settings.selectPreset(preset)),
-                  ),
-                if (_settings.preset == EqualizerPreset.custom || _settings.hasRememberedCustom)
-                  ChoiceChip(
-                    label: Text(context.tr("Custom")),
-                    selected: _settings.preset == EqualizerPreset.custom,
-                    onSelected: (_) => _apply(_settings.selectPreset(EqualizerPreset.custom)),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 22),
-            Container(
-              height: 330,
-              padding: const EdgeInsetsDirectional.fromSTEB(8, 18, 8, 12),
-              decoration: BoxDecoration(
-                color: colors.surface,
-                borderRadius: resonanceBorderRadius(context, 16),
-                border: Border.all(color: colors.outline),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var index = 0; index < equalizerBandFrequencies.length; index++)
-                    Expanded(
-                      child: _EqualizerBand(
-                        label: equalizerBandLabels[index],
-                        value: _settings.gainsDb[index],
-                        enabled: _settings.enabled,
-                        onChanged: (gain) => _previewBand(index, gain),
-                        onChangeEnd: (_) => _apply(_settings),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            ValueListenableBuilder<bool>(
-              valueListenable: widget.handler.equalizerSupportedNotifier,
-              builder: (context, supported, _) => Text(
-                context.tr(
-                  supported || !_settings.isActive
-                      ? "Boosted bands may limit the maximum output level."
-                      : "Equalizer unavailable for this audio output.",
-                ),
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: supported || !_settings.isActive ? colors.onSurfaceVariant : colors.error,
+                  ],
                 ),
               ),
-            ),
-          ],
+              Switch(
+                value: _settings.enabled,
+                onChanged: _applying ? null : (enabled) => _apply(_settings.copyWith(enabled: enabled)),
+              ),
+            ],
+          ),
         ),
-      ),
+        if (widget.showPresets) ...[
+          const SizedBox(height: 18),
+          Text(context.tr("PRESETS"), style: Theme.of(context).textTheme.labelSmall?.copyWith(letterSpacing: 1.1)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final preset in EqualizerPreset.values.where((preset) => preset != EqualizerPreset.custom))
+                ChoiceChip(
+                  label: Text(context.tr(preset.label)),
+                  selected: _settings.preset == preset,
+                  onSelected: (_) => _apply(_settings.selectPreset(preset)),
+                ),
+              if (_settings.preset == EqualizerPreset.custom || _settings.hasRememberedCustom)
+                ChoiceChip(
+                  label: Text(context.tr("Custom")),
+                  selected: _settings.preset == EqualizerPreset.custom,
+                  onSelected: (_) => _apply(_settings.selectPreset(EqualizerPreset.custom)),
+                ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 22),
+        Container(
+          height: widget.showPresets ? 330 : 210,
+          padding: const EdgeInsetsDirectional.fromSTEB(8, 18, 8, 12),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: resonanceBorderRadius(context, 16),
+            border: Border.all(color: colors.outline),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var index = 0; index < equalizerBandFrequencies.length; index++)
+                Expanded(
+                  child: _EqualizerBand(
+                    label: equalizerBandLabels[index],
+                    value: _settings.gainsDb[index],
+                    enabled: _settings.enabled,
+                    onChanged: (gain) => _previewBand(index, gain),
+                    onChangeEnd: (_) => _apply(_settings),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        ValueListenableBuilder<bool>(
+          valueListenable: widget.handler.equalizerSupportedNotifier,
+          builder: (context, supported, _) => Text(
+            context.tr(
+              supported || !_settings.isActive
+                  ? "Boosted bands may limit the maximum output level."
+                  : "Equalizer unavailable for this audio output.",
+            ),
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: supported || !_settings.isActive ? colors.onSurfaceVariant : colors.error,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

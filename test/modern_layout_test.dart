@@ -21,6 +21,7 @@ import 'package:resonance/models/playback_queue_snapshot.dart';
 import 'package:resonance/widgets/player/compact_player.dart';
 import 'package:resonance/core/audio/audio_service.dart';
 import 'package:resonance/core/audio/playback_preferences.dart';
+import 'package:resonance/core/audio/multi_cut.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:provider/provider.dart';
 import 'package:just_audio/just_audio.dart';
@@ -166,6 +167,9 @@ void main() {
         await tester.tap(find.byTooltip(AppStrings(locale).text('Playback Settings')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('playback-scope-selector')), findsOneWidget);
+        expect(find.byKey(const Key('playback-rate-preset')), findsOneWidget);
+        expect(find.text(AppStrings(locale).text('Manual controls')), findsOneWidget);
+        expect(find.byKey(const Key('playback-speed-slider')), findsNothing);
         expect(find.byKey(const Key('track-volume-slider')), findsOneWidget);
         expect(tester.takeException(), isNull);
         await tester.tap(find.text(AppStrings(locale).text('Close')));
@@ -553,6 +557,10 @@ class _Handler extends Fake implements PlayerHandler {
   @override
   final playbackRatePresetNotifier = ValueNotifier(PlaybackRatePreset.manual);
   @override
+  final soundEffectsNotifier = ValueNotifier(const SoundEffectsSettings());
+  @override
+  final soundEffectsAvailableNotifier = ValueNotifier(true);
+  @override
   final equalizerNotifier = ValueNotifier(EqualizerSettings.flat);
   @override
   final trackVolumePercentNotifier = ValueNotifier<double>(0);
@@ -590,6 +598,8 @@ class _Handler extends Fake implements PlayerHandler {
   final playbackVisualNotifier = ValueNotifier(const PlaybackVisualState(playing: true));
   @override
   final playbackRangeNotifier = ValueNotifier(PlaybackRange.full);
+  @override
+  final multiCutNotifier = ValueNotifier<MultiCut?>(null);
   @override
   final uiVisibleNotifier = ValueNotifier(true);
   @override
@@ -629,6 +639,7 @@ class _Handler extends Fake implements PlayerHandler {
     volumeNotifier.dispose();
     playbackVisualNotifier.dispose();
     playbackRangeNotifier.dispose();
+    multiCutNotifier.dispose();
     uiVisibleNotifier.dispose();
     seekStepNotifier.dispose();
   }

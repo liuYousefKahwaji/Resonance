@@ -1,5 +1,12 @@
 # Third-party notices
 
+## mpv 0.42.0
+
+The Windows build uses the official x86-64 LGPL libmpv binary to provide the
+audio filters required by Sound Effects. The accompanying license is distributed
+as `libmpv-LICENSE.LGPL`. The [official release, binary, and source](https://github.com/mpv-player/mpv/releases/tag/v0.42.0)
+are maintained by the mpv project.
+
 ## Return YouTube Dislike
 
 When yt-dlp does not expose a public YouTube like count, Resonance uses the

@@ -1,6 +1,7 @@
 import 'package:resonance/l10n/app_strings.dart';
 import 'package:resonance/app/theme.dart';
 import 'package:resonance/core/audio/playback_range.dart';
+import 'package:resonance/core/audio/multi_cut.dart';
 import 'playback_range_indicator.dart';
 import 'playback_range_dialog.dart';
 import 'cut_slider_track_shape.dart';
@@ -90,6 +91,7 @@ class _SeekBarState extends State<SeekBar> {
     }
     handler.uiVisibleNotifier.addListener(_onUiVisibilityChanged);
     handler.playbackRangeNotifier.addListener(_onRangeChanged);
+    handler.multiCutNotifier.addListener(_onRangeChanged);
 
     _positionSub = handler.positionStream.listen((position) {
       if (!mounted || _isScrubbing) return;
@@ -152,11 +154,13 @@ class _SeekBarState extends State<SeekBar> {
   }
 
   PlaybackRange get _range => _handler?.currentPlaybackRange ?? PlaybackRange.full;
+  MultiCut? get _cut => _handler?.multiCutNotifier.value;
   Duration get _sourceDuration =>
       _range.isFull ? _duration : _handler?.currentSourceDuration ?? _duration + _range.start;
+  Duration _sourcePosition(Duration position) => _cut?.sourcePositionAt(position) ?? _range.source(position);
   double _fractionForRelative(Duration position) => _sourceDuration.inMilliseconds <= 0
       ? 0
-      : (_range.source(position).inMilliseconds / _sourceDuration.inMilliseconds).clamp(0, 1);
+      : (_sourcePosition(position).inMilliseconds / _sourceDuration.inMilliseconds).clamp(0, 1);
   double _clampFraction(double value) {
     if (_range.isFull || _sourceDuration.inMilliseconds <= 0) return value.clamp(0, 1);
     final total = _sourceDuration.inMilliseconds;
@@ -190,6 +194,7 @@ class _SeekBarState extends State<SeekBar> {
     _handler?.seekStepNotifier.removeListener(_onSeekStepChanged);
     _handler?.uiVisibleNotifier.removeListener(_onUiVisibilityChanged);
     _handler?.playbackRangeNotifier.removeListener(_onRangeChanged);
+    _handler?.multiCutNotifier.removeListener(_onRangeChanged);
     _positionSub?.cancel();
     _durationSub?.cancel();
     _playbackSub?.cancel();
@@ -296,7 +301,7 @@ class _SeekBarState extends State<SeekBar> {
             ),
           ),
         if (widget.showTimestamps) ...[
-          Text(_formatDuration(_range.source(_displayPosition), showHours: showHours), style: timestampStyle),
+          Text(_formatDuration(_sourcePosition(_displayPosition), showHours: showHours), style: timestampStyle),
           const SizedBox(width: 8),
         ],
         if (widget.showSeekSteps)
@@ -346,6 +351,14 @@ class _SeekBarState extends State<SeekBar> {
                                 startFraction: _range.start.inMilliseconds / _sourceDuration.inMilliseconds,
                                 endFraction:
                                     (_range.end ?? _sourceDuration).inMilliseconds / _sourceDuration.inMilliseconds,
+                                sections: _cut?.sections
+                                    .map(
+                                      (range) => (
+                                        range.start.inMilliseconds / _sourceDuration.inMilliseconds,
+                                        range.end!.inMilliseconds / _sourceDuration.inMilliseconds,
+                                      ),
+                                    )
+                                    .toList(),
                               ),
                         inactiveTrackColor: Theme.of(context).colorScheme.outline,
                         thumbColor: isDimmed ? (isDark ? const Color(0xFF3D3D55) : const Color(0xFFABA8C8)) : primary,
@@ -378,7 +391,9 @@ class _SeekBarState extends State<SeekBar> {
                               ? null
                               : (value) {
                                   final sourcePosition = _sourceDuration * _clampFraction(value);
-                                  final newPosition = _range.relative(sourcePosition, sourceDuration: _sourceDuration);
+                                  final newPosition =
+                                      _cut?.editedPositionAt(sourcePosition) ??
+                                      _range.relative(sourcePosition, sourceDuration: _sourceDuration);
                                   setState(() {
                                     _pendingSeekPosition = newPosition;
                                     _isScrubbing = false;

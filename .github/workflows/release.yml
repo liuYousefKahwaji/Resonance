@@ -200,10 +200,15 @@ jobs:
           path.write_bytes(base64.b64decode(value, validate=True)); path.chmod(0o600)
           PY
       - run: flutter pub get
-      - name: Build Android with optional Google Drive integration
+      - name: Build Android with Google Drive configuration
         env:
           GOOGLE_DRIVE_ANDROID_SERVER_CLIENT_ID: ${{ vars.GOOGLE_DRIVE_ANDROID_SERVER_CLIENT_ID }}
+          REQUIRE_GOOGLE_DRIVE_ANDROID: ${{ github.repository == 'liuYousefKahwaji/Resonance' && needs.detect.outputs.publish == 'true' }}
         run: |
+          if [[ "$REQUIRE_GOOGLE_DRIVE_ANDROID" == "true" && -z "${GOOGLE_DRIVE_ANDROID_SERVER_CLIENT_ID//[[:space:]]/}" ]]; then
+            echo "::error::Set the repository Actions variable GOOGLE_DRIVE_ANDROID_SERVER_CLIENT_ID before publishing Android."
+            exit 1
+          fi
           python tool/google_drive/build_config.py --output "$RUNNER_TEMP/google-drive.json"
           flutter build apk --release --target-platform android-arm64 --no-pub --dart-define-from-file="$RUNNER_TEMP/google-drive.json"
       - name: Kotlin unit tests

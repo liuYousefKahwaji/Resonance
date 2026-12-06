@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:resonance/core/audio/audio_service.dart';
 import 'package:resonance/core/audio/playback_range.dart';
+import 'package:resonance/core/audio/multi_cut.dart';
 import 'package:resonance/widgets/player/cut_slider_track_shape.dart';
 import 'package:resonance/widgets/player/seek_bar.dart';
 import 'package:resonance/widgets/player/volume_bar.dart';
@@ -145,6 +146,8 @@ class _FakePlayerHandler extends Fake implements PlayerHandler {
   get voiceChat => null;
   @override
   final playbackRangeNotifier = ValueNotifier<PlaybackRange>(PlaybackRange.full);
+  @override
+  final multiCutNotifier = ValueNotifier<MultiCut?>(null);
   @override
   PlaybackRange get currentPlaybackRange => playbackRangeNotifier.value;
   @override

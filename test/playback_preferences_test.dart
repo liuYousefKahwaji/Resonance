@@ -7,6 +7,29 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('saved combination presets split into independent settings', () {
+    final old = PlaybackAdjustments.fromJson({
+      'speed': 1.3,
+      'pitch': .9,
+      'ratePreset': 'nightcore',
+      'soundEffect': 'slowedBassReverb',
+      'effectIntensity': .6,
+    });
+    expect(old.ratePreset, PlaybackRatePreset.daycore);
+    expect((old.speed, old.pitch), (.8, .8));
+    expect(old.equalizer.preset, EqualizerPreset.bassBoost);
+    expect(old.effects.reverb, ReverbMode.hall);
+    expect(old.effects.reverbIntensity, .6);
+
+    final combined = old.copyWith(effects: old.effects.copyWith(orbitEnabled: true, orbitSpeed: 1.9));
+    expect(PlaybackAdjustments.fromJson(combined.toJson()), combined);
+    final dry = combined.copyWith(effects: const SoundEffectsSettings());
+    expect(dry.ratePreset, PlaybackRatePreset.daycore);
+    expect(dry.equalizer, old.equalizer);
+    expect(dry.copyWith(ratePreset: PlaybackRatePreset.manual).speed, 1.3);
+    expect(dry.copyWith(ratePreset: PlaybackRatePreset.manual).pitch, .9);
+  });
+
   test('track volume survives reload, URL variants, and concurrent effect saves', () async {
     var store = await PlaybackPreferenceStore.load();
     await Future.wait([

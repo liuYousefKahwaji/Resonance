@@ -9,8 +9,79 @@ import 'equalizer_settings.dart';
 export 'equalizer_settings.dart';
 import 'playback_range.dart';
 export 'playback_range.dart';
+import 'multi_cut.dart';
 
 enum PlaybackSettingsScope { global, perTrack }
+
+enum ReverbMode { off, room, hall }
+
+@immutable
+class SoundEffectsSettings {
+  const SoundEffectsSettings({
+    this.reverb = ReverbMode.off,
+    this.reverbIntensity = .45,
+    this.orbitEnabled = false,
+    this.orbitIntensity = .45,
+    this.orbitSpeed = 1,
+  });
+
+  final ReverbMode reverb;
+  final double reverbIntensity;
+  final bool orbitEnabled;
+  final double orbitIntensity;
+
+  /// Multiplier for one 8D cycle every 5.6 seconds at normal speed.
+  final double orbitSpeed;
+
+  bool get hasReverb => reverb != ReverbMode.off && reverbIntensity > 0;
+  bool get hasOrbit => orbitEnabled && orbitIntensity > 0;
+  bool get isActive => hasReverb || hasOrbit;
+
+  SoundEffectsSettings copyWith({
+    ReverbMode? reverb,
+    double? reverbIntensity,
+    bool? orbitEnabled,
+    double? orbitIntensity,
+    double? orbitSpeed,
+  }) => SoundEffectsSettings(
+    reverb: reverb ?? this.reverb,
+    reverbIntensity: reverbIntensity ?? this.reverbIntensity,
+    orbitEnabled: orbitEnabled ?? this.orbitEnabled,
+    orbitIntensity: orbitIntensity ?? this.orbitIntensity,
+    orbitSpeed: orbitSpeed ?? this.orbitSpeed,
+  );
+
+  Map<String, Object> toJson() => {
+    'reverb': reverb.name,
+    'reverbIntensity': reverbIntensity,
+    'orbitEnabled': orbitEnabled,
+    'orbitIntensity': orbitIntensity,
+    'orbitSpeed': orbitSpeed,
+  };
+
+  factory SoundEffectsSettings.fromJson(Map value) => SoundEffectsSettings(
+    reverb: ReverbMode.values.where((mode) => mode.name == value['reverb']).firstOrNull ?? ReverbMode.off,
+    reverbIntensity: _effectValue(value['reverbIntensity'], .45, 0, 1),
+    orbitEnabled: value['orbitEnabled'] == true,
+    orbitIntensity: _effectValue(value['orbitIntensity'], .45, 0, 1),
+    orbitSpeed: _effectValue(value['orbitSpeed'], 1, .5, 2.5),
+  );
+
+  static double _effectValue(Object? value, double fallback, double min, double max) =>
+      value is num && value.isFinite ? value.toDouble().clamp(min, max) : fallback;
+
+  @override
+  bool operator ==(Object other) =>
+      other is SoundEffectsSettings &&
+      reverb == other.reverb &&
+      reverbIntensity == other.reverbIntensity &&
+      orbitEnabled == other.orbitEnabled &&
+      orbitIntensity == other.orbitIntensity &&
+      orbitSpeed == other.orbitSpeed;
+
+  @override
+  int get hashCode => Object.hash(reverb, reverbIntensity, orbitEnabled, orbitIntensity, orbitSpeed);
+}
 
 /// Speed and pitch follow the same playback rate, like speeding up or slowing
 /// down a recording. Manual values stay available when the preset is cleared.
@@ -33,12 +104,14 @@ class PlaybackAdjustments {
   final PlaybackRatePreset ratePreset;
   final EqualizerSettings equalizer;
   final double volumePercent;
+  final SoundEffectsSettings effects;
 
   PlaybackAdjustments({
     double speed = 1.0,
     double pitch = 1.0,
     this.ratePreset = PlaybackRatePreset.manual,
     this.volumePercent = 0,
+    this.effects = const SoundEffectsSettings(),
     EqualizerSettings? equalizer,
   }) : manualSpeed = speed,
        manualPitch = pitch,
@@ -55,18 +128,21 @@ class PlaybackAdjustments {
     PlaybackRatePreset? ratePreset,
     double? volumePercent,
     EqualizerSettings? equalizer,
+    SoundEffectsSettings? effects,
   }) => PlaybackAdjustments(
     speed: speed ?? manualSpeed,
     pitch: pitch ?? manualPitch,
     ratePreset: ratePreset ?? this.ratePreset,
     equalizer: equalizer ?? this.equalizer,
     volumePercent: volumePercent ?? this.volumePercent,
+    effects: effects ?? this.effects,
   );
 
   Map<String, Object?> toJson() => {
     'speed': manualSpeed,
     'pitch': manualPitch,
     if (ratePreset != PlaybackRatePreset.manual) 'ratePreset': ratePreset.name,
+    if (effects != const SoundEffectsSettings()) 'soundEffects': effects.toJson(),
     'equalizer': equalizer.toJson(),
     'volumePercent': volumePercent,
   };
@@ -75,14 +151,34 @@ class PlaybackAdjustments {
     if (value is! Map) return neutral;
     final speed = (value['speed'] as num?)?.toDouble() ?? 1.0;
     final pitch = (value['pitch'] as num?)?.toDouble() ?? 1.0;
-    final equalizer = value.containsKey('equalizer')
+    var equalizer = value.containsKey('equalizer')
         ? EqualizerSettings.fromJson(value['equalizer'])
         : EqualizerSettings.fromLegacyBass((value['bass'] as num?)?.toDouble() ?? 0);
     final volume = value['volumePercent'] is num ? (value['volumePercent'] as num).toDouble() : 0.0;
+    final savedEffects = value['soundEffects'];
+    final legacyEffect = savedEffects is Map ? null : value['soundEffect'];
+    final slowed = legacyEffect == 'slowedReverb' || legacyEffect == 'slowedBassReverb';
+    final intensity = SoundEffectsSettings._effectValue(value['effectIntensity'], .45, 0, 1);
+    final effects = savedEffects is Map
+        ? SoundEffectsSettings.fromJson(savedEffects)
+        : SoundEffectsSettings(
+            reverb: switch (legacyEffect) {
+              'room' => ReverbMode.room,
+              'hall' || 'slowedReverb' || 'slowedBassReverb' => ReverbMode.hall,
+              _ => ReverbMode.off,
+            },
+            reverbIntensity: legacyEffect == 'eightD' ? .45 : intensity,
+            orbitEnabled: legacyEffect == 'eightD',
+            orbitIntensity: legacyEffect == 'eightD' ? intensity : .45,
+          );
+    if (legacyEffect == 'slowedBassReverb' && intensity > 0 && !equalizer.isActive) {
+      equalizer = equalizer.selectPreset(EqualizerPreset.bassBoost).copyWith(enabled: true);
+    }
     return PlaybackAdjustments(
       speed: speed.clamp(0.5, 2.0),
       pitch: pitch.clamp(0.5, 2.0),
-      ratePreset: PlaybackRatePreset.fromStorage(value['ratePreset']),
+      ratePreset: slowed ? PlaybackRatePreset.daycore : PlaybackRatePreset.fromStorage(value['ratePreset']),
+      effects: effects,
       equalizer: equalizer,
       volumePercent: volume.isFinite ? volume.clamp(-100, 100) : 0,
     );
@@ -95,11 +191,12 @@ class PlaybackAdjustments {
           manualSpeed == other.manualSpeed &&
           manualPitch == other.manualPitch &&
           ratePreset == other.ratePreset &&
+          effects == other.effects &&
           equalizer == other.equalizer &&
           volumePercent == other.volumePercent;
 
   @override
-  int get hashCode => Object.hash(manualSpeed, manualPitch, ratePreset, equalizer, volumePercent);
+  int get hashCode => Object.hash(manualSpeed, manualPitch, ratePreset, equalizer, volumePercent, effects);
 }
 
 /// Positive trims use the same 1–2x range as the main volume booster, without
@@ -147,7 +244,7 @@ class PlaybackPreferenceStore {
   static const rangesKey = 'per_track_playback_ranges_v1';
 
   final SharedPreferences _preferences;
-  Map<String, PlaybackRange> _ranges;
+  Map<String, Object> _ranges;
   Future<void> _rangeWriteQueue = Future<void>.value();
   Map<String, int> _positions;
   Map<String, PlaybackAdjustments> _adjustments;
@@ -166,24 +263,50 @@ class PlaybackPreferenceStore {
     );
   }
 
-  PlaybackRange rangeFor(String source) => _ranges[playbackTrackIdentity(source)] ?? PlaybackRange.full;
+  PlaybackRange rangeFor(String source) => switch (_ranges[playbackTrackIdentity(source)]) {
+    final PlaybackRange range => range,
+    _ => PlaybackRange.full,
+  };
+
+  MultiCut? multiCutFor(String source) => switch (_ranges[playbackTrackIdentity(source)]) {
+    final MultiCut cut => cut,
+    _ => null,
+  };
 
   Future<bool> saveRange(String source, PlaybackRange range) {
     if (source.startsWith('http://') || source.startsWith('https://')) {
       return Future.error(ArgumentError('Playback ranges require a local file.'));
     }
     if (range.bounded(null) != range) return Future.error(ArgumentError('Invalid playback range.'));
+    return _saveEdit(source, range.isFull ? null : range);
+  }
+
+  Future<bool> saveMultiCut(String source, MultiCut cut) {
+    if (source.startsWith('http://') || source.startsWith('https://')) {
+      return Future.error(ArgumentError('Multi-Cut requires a local file.'));
+    }
+    return _saveEdit(source, cut);
+  }
+
+  Future<bool> _saveEdit(String source, Object? edit) {
     final operation = _rangeWriteQueue.then((_) async {
-      final updated = Map<String, PlaybackRange>.from(_ranges);
+      final updated = Map<String, Object>.from(_ranges);
       final identity = playbackTrackIdentity(source);
-      if (range.isFull) {
+      if (edit == null) {
         updated.remove(identity);
       } else {
-        updated[identity] = range;
+        updated[identity] = edit;
       }
       final written = await _preferences.setString(
         rangesKey,
-        jsonEncode({for (final entry in updated.entries) entry.key: entry.value.toJson()}),
+        jsonEncode({
+          for (final entry in updated.entries)
+            entry.key: switch (entry.value) {
+              final PlaybackRange range => range.toJson(),
+              final MultiCut cut => cut.toJson(),
+              _ => throw StateError('Unrecognized playback edit'),
+            },
+        }),
       );
       if (written) _ranges = updated;
       return written;
@@ -192,15 +315,19 @@ class PlaybackPreferenceStore {
     return operation;
   }
 
-  static Map<String, PlaybackRange> _decodeRanges(String? encoded) {
+  static Map<String, Object> _decodeRanges(String? encoded) {
     try {
       final decoded = jsonDecode(encoded ?? '{}');
       if (decoded is! Map) return {};
-      return {
-        for (final entry in decoded.entries)
-          if (entry.key is String && PlaybackRange.validJson(entry.value))
-            entry.key as String: PlaybackRange.fromJson(entry.value),
-      };
+      final ranges = <String, Object>{};
+      for (final entry in decoded.entries) {
+        if (entry.key is! String) continue;
+        final edit =
+            MultiCut.fromJson(entry.value) ??
+            (PlaybackRange.validJson(entry.value) ? PlaybackRange.fromJson(entry.value) : null);
+        if (edit != null) ranges[entry.key as String] = edit;
+      }
+      return ranges;
     } catch (_) {
       return {};
     }
