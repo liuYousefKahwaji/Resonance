@@ -121,6 +121,9 @@ final class ResonanceSoundProcessor extends BaseAudioProcessor {
 
     @Override
     public void queueInput(ByteBuffer input) {
+        // Media3 polls with its shared empty buffer before decoding and after a
+        // flush. Our unallocated output buffer can be that same object.
+        if (!input.hasRemaining()) return;
         int samples = input.remaining() / inputAudioFormat.bytesPerFrame;
         ByteBuffer output = replaceOutputBuffer(samples * outputAudioFormat.bytesPerFrame);
         Settings target = requested;

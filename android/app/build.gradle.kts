@@ -86,6 +86,7 @@ android {
 dependencies {
     implementation("androidx.media:media:1.7.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("androidx.media3:media3-common:1.4.1") // Match just_audio's processor pipeline.
 }
 
 // ── Chaquopy ──────────────────────────────────────────────────────────────────
