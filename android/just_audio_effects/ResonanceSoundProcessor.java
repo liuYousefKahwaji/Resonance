@@ -14,22 +14,30 @@ import java.util.Arrays;
 /** Sample processing lives with the player, so it also applies to remote sources. */
 final class ResonanceSoundProcessor extends BaseAudioProcessor {
     private enum ReverbMode { OFF, ROOM, HALL }
+    private enum AdditionalEffect { off, tape, vinyl, echo, chorus, radio, nightListening }
 
     private static final class Settings {
         final ReverbMode reverb;
         final float reverbAmount;
         final float orbitAmount;
         final double orbitSpeed;
+        final AdditionalEffect additionalEffect;
+        final float additionalAmount;
+        final int echoDelayMs;
 
-        Settings(ReverbMode reverb, float reverbAmount, float orbitAmount, double orbitSpeed) {
+        Settings(ReverbMode reverb, float reverbAmount, float orbitAmount, double orbitSpeed,
+                AdditionalEffect additionalEffect, float additionalAmount, int echoDelayMs) {
             this.reverb = reverb;
             this.reverbAmount = reverbAmount;
             this.orbitAmount = orbitAmount;
             this.orbitSpeed = orbitSpeed;
+            this.additionalEffect = additionalEffect;
+            this.additionalAmount = additionalAmount;
+            this.echoDelayMs = echoDelayMs;
         }
     }
 
-    private volatile Settings requested = new Settings(ReverbMode.OFF, 0, 0, 1);
+    private volatile Settings requested = new Settings(ReverbMode.OFF, 0, 0, 1, AdditionalEffect.off, 0, 280);
     private ReverbMode activeReverb = ReverbMode.OFF;
     private float reverbAmount;
     private float orbitAmount;
@@ -38,6 +46,8 @@ final class ResonanceSoundProcessor extends BaseAudioProcessor {
     private double baseOrbitStep;
     private Reverb leftReverb;
     private Reverb rightReverb;
+    private CharacterProcessor leftCharacter;
+    private CharacterProcessor rightCharacter;
 
     static DefaultRenderersFactory renderers(Context context, ResonanceSoundProcessor effect) {
         return new DefaultRenderersFactory(context) {
@@ -54,8 +64,10 @@ final class ResonanceSoundProcessor extends BaseAudioProcessor {
     }
 
     boolean select(String name, double reverbIntensity, boolean orbitEnabled,
-            double orbitIntensity, double orbitSpeed) {
-        if (name == null || !Double.isFinite(reverbIntensity)
+            double orbitIntensity, double orbitSpeed, String additionalEffect,
+            double additionalIntensity, double echoDelayMs) {
+        if (name == null || additionalEffect == null || !Double.isFinite(reverbIntensity)
+                || !Double.isFinite(additionalIntensity) || !Double.isFinite(echoDelayMs)
                 || !Double.isFinite(orbitIntensity) || !Double.isFinite(orbitSpeed)) return false;
         ReverbMode reverb;
         switch (name) {
@@ -66,14 +78,24 @@ final class ResonanceSoundProcessor extends BaseAudioProcessor {
         }
         float wet = reverb == ReverbMode.OFF ? 0 : (float) Math.max(0, Math.min(1, reverbIntensity));
         float orbit = orbitEnabled ? (float) Math.max(0, Math.min(1, orbitIntensity)) : 0;
+        AdditionalEffect character;
+        try {
+            character = AdditionalEffect.valueOf(additionalEffect);
+        } catch (IllegalArgumentException error) {
+            return false;
+        }
+        float characterAmount = (float) Math.max(0, Math.min(1, additionalIntensity));
         requested = new Settings(wet == 0 ? ReverbMode.OFF : reverb, wet, orbit,
-                Math.max(0.5, Math.min(2.5, orbitSpeed)));
+                Math.max(0.5, Math.min(2.5, orbitSpeed)),
+                characterAmount == 0 ? AdditionalEffect.off : character,
+                characterAmount, (int) Math.max(80, Math.min(600, echoDelayMs)));
         return true;
     }
 
     boolean isRequested() {
         Settings settings = requested;
-        return settings.reverb != ReverbMode.OFF || settings.orbitAmount > 0;
+        return settings.reverb != ReverbMode.OFF || settings.orbitAmount > 0
+                || settings.additionalEffect != AdditionalEffect.off;
     }
 
     @Override
@@ -103,12 +125,16 @@ final class ResonanceSoundProcessor extends BaseAudioProcessor {
         orbitPhase = 0;
         leftReverb.clear();
         rightReverb.clear();
+        leftCharacter = null;
+        rightCharacter = null;
     }
 
     @Override
     protected void onReset() {
         leftReverb = null;
         rightReverb = null;
+        leftCharacter = null;
+        rightCharacter = null;
         activeReverb = ReverbMode.OFF;
         reverbAmount = 0;
         orbitAmount = 0;
@@ -128,7 +154,20 @@ final class ResonanceSoundProcessor extends BaseAudioProcessor {
         ByteBuffer output = replaceOutputBuffer(samples * outputAudioFormat.bytesPerFrame);
         Settings target = requested;
         boolean stereo = inputAudioFormat.channelCount == 2;
-        if (stereo && target.reverb == ReverbMode.OFF && target.orbitAmount == 0
+        boolean hasCharacter = target.additionalEffect != AdditionalEffect.off;
+        if (hasCharacter) {
+            int sampleRate = outputAudioFormat.sampleRate;
+            if (leftCharacter == null || leftCharacter.effect != target.additionalEffect) {
+                leftCharacter = new CharacterProcessor(target.additionalEffect, sampleRate, false);
+                rightCharacter = new CharacterProcessor(target.additionalEffect, sampleRate, true);
+            }
+            leftCharacter.configure(target);
+            rightCharacter.configure(target);
+        } else {
+            leftCharacter = null;
+            rightCharacter = null;
+        }
+        if (stereo && !hasCharacter && target.reverb == ReverbMode.OFF && target.orbitAmount == 0
                 && reverbAmount == 0 && orbitAmount == 0) {
             output.put(input);
             output.flip();
@@ -147,7 +186,7 @@ final class ResonanceSoundProcessor extends BaseAudioProcessor {
             }
             reverbAmount = ramp(reverbAmount, activeReverb == target.reverb ? target.reverbAmount : 0);
             orbitAmount = ramp(orbitAmount, target.orbitAmount);
-            if (reverbAmount == 0 && orbitAmount == 0) {
+            if (!hasCharacter && reverbAmount == 0 && orbitAmount == 0) {
                 output.putShort(originalLeft);
                 output.putShort(originalRight);
                 continue;
@@ -155,6 +194,10 @@ final class ResonanceSoundProcessor extends BaseAudioProcessor {
 
             float left = originalLeft / 32768f;
             float right = originalRight / 32768f;
+            if (hasCharacter) {
+                left = leftCharacter.process(left);
+                right = rightCharacter.process(right);
+            }
             if (reverbAmount > 0) {
                 boolean hall = activeReverb == ReverbMode.HALL;
                 float feedback = hall ? 0.87f : 0.59f;
@@ -181,6 +224,107 @@ final class ResonanceSoundProcessor extends BaseAudioProcessor {
             output.putShort((short) Math.round(right * headroom * 32768));
         }
         output.flip();
+    }
+
+    private static final class CharacterProcessor {
+        final AdditionalEffect effect;
+        final int sampleRate;
+        final float[] delay;
+        final boolean right;
+        int cursor;
+        int noise = 19;
+        int echoDelay;
+        double phase;
+        float lowState;
+        float highState;
+        float envelope;
+        float lowAlpha;
+        float highAlpha;
+        float amount;
+
+        CharacterProcessor(AdditionalEffect effect, int sampleRate, boolean right) {
+            this.effect = effect;
+            this.sampleRate = sampleRate;
+            this.right = right;
+            delay = effect == AdditionalEffect.echo || effect == AdditionalEffect.chorus
+                    ? new float[sampleRate * 18 / 10 + 1] : null;
+            phase = right ? Math.PI : 0;
+            if (right) noise = 47;
+        }
+
+        void configure(Settings settings) {
+            amount = settings.additionalAmount;
+            echoDelay = sampleRate * settings.echoDelayMs / 1000;
+            switch (effect) {
+                case tape:
+                    lowAlpha = alpha(13500 - 10000 * amount);
+                    break;
+                case vinyl:
+                    highAlpha = alpha(40 + 160 * amount);
+                    lowAlpha = alpha(15000 - 9500 * amount);
+                    break;
+                case radio:
+                    highAlpha = alpha(140 + 720 * amount);
+                    lowAlpha = alpha(6500 - 3600 * amount);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        float alpha(float frequency) {
+            return (float) (1 - Math.exp(-2 * Math.PI * frequency / sampleRate));
+        }
+
+        float tap(int samples) {
+            int index = cursor - samples;
+            return delay[index < 0 ? index + delay.length : index];
+        }
+
+        void push(float input) {
+            delay[cursor] = input;
+            if (++cursor == delay.length) cursor = 0;
+        }
+
+        float process(float input) {
+            switch (effect) {
+                case tape:
+                    lowState += lowAlpha * (input - lowState);
+                    return compress(lowState, 0.24f, 1 + 2 * amount);
+                case vinyl:
+                case radio:
+                    highState += highAlpha * (input - highState);
+                    lowState += lowAlpha * (input - highState - lowState);
+                    if (effect == AdditionalEffect.radio) return lowState;
+                    noise = 1664525 * noise + 1013904223;
+                    return lowState + ((noise & 1023) == 0 ? 0.035f * amount * ((noise >>> 16) / 32768f - 1) : 0);
+                case echo:
+                    float echoes = .65f * tap(echoDelay) + .30f * tap(2 * echoDelay) + .14f * tap(3 * echoDelay);
+                    push(input);
+                    return input + .72f * amount * echoes;
+                case chorus:
+                    double milliseconds = (right ? 30 : 22) + (right ? 4 : 3) * Math.sin(phase);
+                    phase += 2 * Math.PI * (right ? .53 : .34) / sampleRate;
+                    if (phase >= 2 * Math.PI) phase -= 2 * Math.PI;
+                    double samples = sampleRate * milliseconds / 1000;
+                    int whole = (int) samples;
+                    float delayed = tap(whole) + (float) (samples - whole) * (tap(whole + 1) - tap(whole));
+                    push(input);
+                    return input + .4f * amount * delayed;
+                case nightListening:
+                    return (1 + amount) * compress(input, .25f - .14f * amount, 1 + 6 * amount);
+                default:
+                    return input;
+            }
+        }
+
+        float compress(float input, float threshold, float ratio) {
+            float peak = Math.abs(input);
+            float time = peak > envelope ? .012f : .15f;
+            envelope += (peak - envelope) / (time * sampleRate);
+            if (envelope <= threshold) return input;
+            return input * (threshold + (envelope - threshold) / ratio) / envelope;
+        }
     }
 
     /** Parallel damped combs with a diffuser create a stereo room response. */

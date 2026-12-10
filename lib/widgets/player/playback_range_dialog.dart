@@ -401,6 +401,21 @@ class _PlaybackRangeDialogState extends State<PlaybackRangeDialog> {
     }
   }
 
+  Future<void> _resetUnreadableCut() async {
+    setState(() => _busy = true);
+    try {
+      await widget.handler.savePlaybackRange(widget.path, PlaybackRange.full);
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = 'Could not save playback range.';
+        });
+      }
+    }
+  }
+
   @override
   void dispose() {
     widget.handler.playbackRangePreviewNotifier.removeListener(_previewChanged);
@@ -664,8 +679,10 @@ class _PlaybackRangeDialogState extends State<PlaybackRangeDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _duration == null || _busy
+          onPressed: _busy || (_duration == null && _error == null)
               ? null
+              : _duration == null
+              ? _resetUnreadableCut
               : () {
                   setState(() {
                     _sections = [RangeValues(0, _sourceMs)];

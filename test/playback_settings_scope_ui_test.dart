@@ -96,7 +96,10 @@ void main() {
     Future<void> select(String key, String label) async {
       await tester.tap(find.byKey(Key(key)));
       await tester.pumpAndSettle();
-      await tester.tap(find.text(label).last);
+      final option = find.text(label).last;
+      await tester.ensureVisible(option);
+      await tester.pumpAndSettle();
+      await tester.tap(option);
       await tester.pumpAndSettle();
     }
 
@@ -123,6 +126,10 @@ void main() {
     expect(find.text('Hall + 8D Audio'), findsOneWidget);
     await select('playback-sound-effects', 'Off');
     expect(handler.soundEffectsNotifier.value.isActive, isFalse);
+    expect(handler.equalizerNotifier.value.preset, EqualizerPreset.bassBoost);
+    expect(handler.playbackRatePresetNotifier.value, PlaybackRatePreset.daycore);
+    await select('playback-sound-effects', 'Tape');
+    expect(handler.soundEffectsNotifier.value.additionalEffect, AdditionalAudioEffect.tape);
     expect(handler.equalizerNotifier.value.preset, EqualizerPreset.bassBoost);
     expect(handler.playbackRatePresetNotifier.value, PlaybackRatePreset.daycore);
   });

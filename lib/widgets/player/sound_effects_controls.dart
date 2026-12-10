@@ -52,6 +52,41 @@ class SoundEffectsControls extends StatelessWidget {
               onChanged: (value) =>
                   handler.setSoundEffects(handler.soundEffectsNotifier.value.copyWith(reverbIntensity: value)),
             ),
+          const SizedBox(height: 12),
+          InputDecorator(
+            decoration: InputDecoration(labelText: context.tr('Additional effect')),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<AdditionalAudioEffect>(
+                isDense: true,
+                isExpanded: true,
+                value: effects.additionalEffect,
+                items: [
+                  for (final effect in AdditionalAudioEffect.values)
+                    DropdownMenuItem(value: effect, child: Text(context.tr(effect.label))),
+                ],
+                onChanged: (effect) {
+                  if (effect != null) handler.setSoundEffects(effects.copyWith(additionalEffect: effect));
+                },
+              ),
+            ),
+          ),
+          if (effects.additionalEffect != AdditionalAudioEffect.off)
+            _EffectSlider(
+              label: effects.additionalEffect == AdditionalAudioEffect.echo ? 'Echo feedback' : 'Intensity',
+              value: effects.additionalIntensity,
+              onChanged: (value) =>
+                  handler.setSoundEffects(handler.soundEffectsNotifier.value.copyWith(additionalIntensity: value)),
+            ),
+          if (effects.additionalEffect == AdditionalAudioEffect.echo)
+            _EffectSlider(
+              label: 'Echo delay',
+              value: effects.echoDelayMs,
+              min: 80,
+              max: 600,
+              unit: 'ms',
+              onChanged: (value) =>
+                  handler.setSoundEffects(handler.soundEffectsNotifier.value.copyWith(echoDelayMs: value)),
+            ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(context.tr('8D Audio')),
@@ -87,6 +122,7 @@ class _EffectSlider extends StatefulWidget {
   final double min;
   final double max;
   final bool showMultiplier;
+  final String? unit;
   final Future<void> Function(double) onChanged;
 
   const _EffectSlider({
@@ -96,6 +132,7 @@ class _EffectSlider extends StatefulWidget {
     this.min = 0,
     this.max = 1,
     this.showMultiplier = false,
+    this.unit,
   });
 
   @override
@@ -109,7 +146,11 @@ class _EffectSliderState extends State<_EffectSlider> {
   Widget build(BuildContext context) {
     final value = _preview ?? widget.value;
     final label = context.tr(widget.label);
-    final formatted = widget.showMultiplier ? '${value.toStringAsFixed(1)}×' : '${(value * 100).round()}%';
+    final formatted = widget.unit != null
+        ? '${value.round()} ${widget.unit}'
+        : widget.showMultiplier
+        ? '${value.toStringAsFixed(1)}×'
+        : '${(value * 100).round()}%';
     return Column(
       children: [
         Row(

@@ -1,3 +1,5 @@
+import 'package:resonance/core/audio/track_audio_renderer.dart';
+import 'package:resonance/widgets/player/track_audio_actions.dart';
 import 'package:resonance/widgets/common/resonance_dialog.dart';
 import 'package:resonance/l10n/app_strings.dart';
 import 'package:flutter/material.dart';
@@ -70,7 +72,7 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
-            children: [..._presetControls(busy), const Divider(height: 28), _trackVolume()],
+            children: [..._presetControls(busy), const Divider(height: 28), _trackVolume(), _applyEffectsAction()],
           ),
         ),
       ),
@@ -88,6 +90,32 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
       ],
     );
   }
+
+  Widget _applyEffectsAction() => ValueListenableBuilder<PlaybackSettingsScope>(
+    valueListenable: widget.handler.playbackSettingsScopeNotifier,
+    builder: (context, scope, _) {
+      if (scope != PlaybackSettingsScope.perTrack) return const SizedBox.shrink();
+      return StreamBuilder<MediaItem?>(
+        stream: widget.handler.mediaItem,
+        initialData: widget.handler.mediaItem.value,
+        builder: (context, snapshot) {
+          final track = snapshot.data;
+          if (track == null || Uri.tryParse(track.id)?.hasAuthority == true || trackAudioCodec(track.id) == null) {
+            return const SizedBox.shrink();
+          }
+          return Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: OutlinedButton.icon(
+              onPressed: () =>
+                  showTrackAudioAction(context, widget.handler, track.id, track.title, TrackAudioAction.apply),
+              icon: const Icon(Icons.save_outlined),
+              label: Text(context.tr('Apply effects to file')),
+            ),
+          );
+        },
+      );
+    },
+  );
 
   List<Widget> _presetControls(bool busy) {
     final handler = widget.handler;
@@ -176,14 +204,16 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
         listenable: Listenable.merge([handler.soundEffectsNotifier, handler.soundEffectsAvailableNotifier]),
         builder: (context, _) {
           final effects = handler.soundEffectsNotifier.value;
-          final preset = switch ((effects.reverb, effects.orbitEnabled)) {
-            (ReverbMode.off, false) => _EffectPreset.off,
-            (ReverbMode.off, true) => _EffectPreset.orbit,
-            (_, true) => _EffectPreset.combined,
-            (ReverbMode.room, false) => _EffectPreset.room,
-            (ReverbMode.hall, false) => _EffectPreset.hall,
+          final basePreset = switch ((effects.reverb, effects.orbitEnabled)) {
+            (ReverbMode.off, false) => 'off',
+            (ReverbMode.off, true) => 'orbit',
+            (_, true) => 'combined',
+            (ReverbMode.room, false) => 'room',
+            (ReverbMode.hall, false) => 'hall',
           };
-          return _presetPicker(
+          final added = effects.additionalEffect != AdditionalAudioEffect.off;
+          final preset = added ? (basePreset == 'off' ? effects.additionalEffect.name : 'custom') : basePreset;
+          return _presetPicker<String>(
             key: const Key('playback-sound-effects'),
             label: 'Sound Effects',
             value: preset,
@@ -191,25 +221,34 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
                 ? null
                 : 'Sound effects are unavailable on this output.',
             options: {
-              _EffectPreset.off: 'Off',
-              _EffectPreset.room: 'Room',
-              _EffectPreset.hall: 'Hall',
-              _EffectPreset.orbit: '8D Audio',
-              if (preset == _EffectPreset.combined)
-                _EffectPreset.combined: effects.reverb == ReverbMode.room ? 'Room + 8D Audio' : 'Hall + 8D Audio',
+              'off': 'Off',
+              if (preset == 'combined')
+                'combined': effects.reverb == ReverbMode.room ? 'Room + 8D Audio' : 'Hall + 8D Audio',
+              if (preset == 'custom') 'custom': 'Custom',
+              'room': 'Room',
+              'hall': 'Hall',
+              'orbit': '8D Audio',
+              for (final effect in AdditionalAudioEffect.values.skip(1)) effect.name: effect.label,
             },
             onChanged: busy
                 ? null
                 : (selected) {
-                    if (selected == _EffectPreset.combined) return;
+                    if (selected == null || selected == 'combined' || selected == 'custom') return;
                     final reverb = switch (selected) {
-                      _EffectPreset.room => ReverbMode.room,
-                      _EffectPreset.hall => ReverbMode.hall,
+                      'room' => ReverbMode.room,
+                      'hall' => ReverbMode.hall,
                       _ => ReverbMode.off,
                     };
+                    final additional = AdditionalAudioEffect.values
+                        .where((effect) => effect.name == selected)
+                        .firstOrNull;
                     _applyPreset(
                       () => handler.setSoundEffects(
-                        effects.copyWith(reverb: reverb, orbitEnabled: selected == _EffectPreset.orbit),
+                        effects.copyWith(
+                          reverb: reverb,
+                          orbitEnabled: selected == 'orbit',
+                          additionalEffect: additional ?? AdditionalAudioEffect.off,
+                        ),
                       ),
                     );
                   },
@@ -528,5 +567,3 @@ class _SteppedSlider extends StatelessWidget {
     ],
   );
 }
-
-enum _EffectPreset { off, room, hall, orbit, combined }

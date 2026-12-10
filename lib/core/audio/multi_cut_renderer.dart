@@ -10,7 +10,9 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'local_audio_tools.dart';
 import 'multi_cut.dart';
+import 'playback_preferences.dart' show playbackTrackIdentity;
 
 String _seconds(Duration time) => (time.inMicroseconds / Duration.microsecondsPerSecond).toStringAsFixed(6);
 
@@ -79,20 +81,42 @@ class MultiCutRenderer {
   final _active = <_RenderJob>{};
   bool _closed = false;
 
+  Future<Directory> _directory() async =>
+      _cacheDirectory ?? Directory(p.join((await getTemporaryDirectory()).path, 'resonance_multi_cut'));
+
+  String _sourcePrefix(String path) =>
+      '${sha256.convert(utf8.encode(playbackTrackIdentity(path))).toString().substring(0, 16)}-';
+
+  String _renderKey(File source, FileStat stat, MultiCut cut) => sha256
+      .convert(utf8.encode(jsonEncode([1, source.path, stat.size, stat.modified.microsecondsSinceEpoch, cut.toJson()])))
+      .toString();
+
+  Future<void> forget(String path, MultiCut? cut) async {
+    final source = File(p.normalize(p.absolute(path)));
+    final legacy = cut == null ? null : '${_renderKey(source, await source.stat(), cut)}.flac';
+    final prefix = _sourcePrefix(path);
+    final directory = await _directory();
+    if (!await directory.exists()) return;
+    await for (final entry in directory.list(followLinks: false)) {
+      if (entry is! File || !(p.basename(entry.path).startsWith(prefix) || p.basename(entry.path) == legacy)) continue;
+      try {
+        await entry.delete();
+      } on FileSystemException {
+        // An active back end can hold the cache file briefly after stopping.
+      }
+    }
+  }
+
   Future<File> render(String sourcePath, MultiCut cut) async {
     if (_closed) throw StateError('The Multi-Cut renderer is closed.');
     final source = File(p.normalize(p.absolute(sourcePath)));
     final stat = await source.stat();
     if (stat.type != FileSystemEntityType.file) throw FileSystemException('Source audio is missing.', sourcePath);
-    final directory = _cacheDirectory ?? Directory(p.join((await getTemporaryDirectory()).path, 'resonance_multi_cut'));
+    final directory = await _directory();
     await directory.create(recursive: true);
     if (_closed) throw StateError('The Multi-Cut renderer is closed.');
 
-    final key = sha256
-        .convert(
-          utf8.encode(jsonEncode([1, source.path, stat.size, stat.modified.microsecondsSinceEpoch, cut.toJson()])),
-        )
-        .toString();
+    final key = '${_sourcePrefix(source.path)}${_renderKey(source, stat, cut)}';
     final existing = _pending[key];
     if (existing != null && !existing.cancelled) return existing.result;
     final job = _RenderJob();
@@ -170,9 +194,7 @@ class MultiCutRenderer {
   }
 
   Future<bool> _runWindows(_RenderJob job, List<String> arguments) async {
-    final releaseBinary = File(p.join(p.dirname(Platform.resolvedExecutable), 'bin', 'ffmpeg.exe'));
-    final developmentBinary = File(p.join(Directory.current.path, 'assets', 'bin', 'ffmpeg.exe'));
-    final executable = await releaseBinary.exists() ? releaseBinary.path : developmentBinary.path;
+    final executable = await localFfmpegBinary();
     _checkActive(job);
     final process = await Process.start(executable, arguments, runInShell: false);
     job.process = process;
@@ -205,7 +227,7 @@ class MultiCutRenderer {
   static Future<void> _trimCache(Directory directory, Set<String> protectedPaths) async {
     const maxFiles = 16;
     const maxBytes = 512 * 1024 * 1024;
-    final cacheName = RegExp(r'^[a-f0-9]{64}\.flac$');
+    final cacheName = RegExp(r'^(?:[a-f0-9]{16}-)?[a-f0-9]{64}\.flac$');
     final files = <({File file, FileStat stat})>[];
     try {
       await for (final entry in directory.list(followLinks: false)) {

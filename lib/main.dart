@@ -1350,6 +1350,9 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
         }
         await service.removeTrackFromAllPlaylists(track);
         await MetadataCacheService.remove(track);
+        if (!track.startsWith('http://') && !track.startsWith('https://')) {
+          await const TrackArtworkService().forgetTrack(track);
+        }
         await const TrackSourceRepository().removeSourceForTrack(track);
       }
       await _loadPlaylistFromDisk();
@@ -1407,6 +1410,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
       if (await file.exists()) await file.delete();
       await FileService().removeTrackFromAllPlaylists(trackPath);
       await MetadataCacheService.remove(trackPath);
+      await const TrackArtworkService().forgetTrack(trackPath);
       await const TrackSourceRepository().removeSourceForTrack(trackPath);
       await _loadPlaylistFromDisk();
       if (mounted) {

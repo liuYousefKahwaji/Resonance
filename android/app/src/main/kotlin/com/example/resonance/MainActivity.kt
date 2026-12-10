@@ -3,6 +3,7 @@ package com.example.resonance
 import android.Manifest
 import android.app.Activity
 import android.content.ContentValues
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,6 +17,7 @@ import android.os.Looper
 import android.os.Process
 import android.provider.MediaStore
 import androidx.annotation.Keep
+import androidx.core.content.FileProvider
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.ryanheise.audioservice.AudioServiceFragmentActivity
@@ -118,6 +120,30 @@ class MainActivity : AudioServiceFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "resonance/share_audio")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "share") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                try {
+                    val path = call.arguments as? String ?: error("No audio file selected.")
+                    val file = File(path).canonicalFile
+                    val shareRoot = File(cacheDir, "resonance_share").canonicalFile
+                    require(file.isFile && file.path.startsWith(shareRoot.path + File.separator))
+                    val uri = FileProvider.getUriForFile(this, "$packageName.trackshare", file)
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "audio/mpeg"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        clipData = ClipData.newRawUri(file.name, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(intent, null))
+                    result.success(null)
+                } catch (error: Exception) {
+                    result.error("SHARE_AUDIO", error.message, null)
+                }
+            }
         AndroidBassBoostBridge.register(flutterEngine)
         AndroidEqualizerBridge.register(flutterEngine)
         ResonancePlaybackWidgetBridge.register(flutterEngine, applicationContext)

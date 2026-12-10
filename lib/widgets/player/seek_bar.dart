@@ -164,8 +164,9 @@ class _SeekBarState extends State<SeekBar> {
   double _clampFraction(double value) {
     if (_range.isFull || _sourceDuration.inMilliseconds <= 0) return value.clamp(0, 1);
     final total = _sourceDuration.inMilliseconds;
-    final start = _range.start.inMilliseconds / total;
-    final end = ((_range.end ?? _sourceDuration).inMilliseconds - 1).clamp(_range.start.inMilliseconds, total) / total;
+    final bounded = _range.bounded(_sourceDuration);
+    final start = bounded.start.inMilliseconds / total;
+    final end = ((_range.end ?? _sourceDuration).inMilliseconds - 1).clamp(bounded.start.inMilliseconds, total) / total;
     return value.clamp(start, end);
   }
 

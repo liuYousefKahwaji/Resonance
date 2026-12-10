@@ -1,3 +1,4 @@
+import 'package:resonance/widgets/player/track_audio_actions.dart';
 import 'package:resonance/models/playback_queue_snapshot.dart';
 import 'package:resonance/widgets/library/cover_crop_dialog.dart';
 import 'package:resonance/app/route_transitions.dart';
@@ -1059,6 +1060,12 @@ class _TrackTileContent extends StatelessWidget {
                                     ),
                                   );
                                 },
+                              ),
+                            if (!isStream && (Platform.isAndroid || Platform.isWindows))
+                              MenuItemButton(
+                                leadingIcon: Icon(Platform.isWindows ? Icons.copy_rounded : Icons.share_rounded, size: 19),
+                                onPressed: () => showTrackAudioAction(context, handler, trackPath, resolvedTitle, TrackAudioAction.share),
+                                child: Text(context.tr(Platform.isWindows ? 'Copy audio file' : 'Share audio file')),
                               ),
                             if (!isStream)
                               MenuItemButton(

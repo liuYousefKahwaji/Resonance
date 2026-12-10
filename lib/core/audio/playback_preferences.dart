@@ -15,6 +15,19 @@ enum PlaybackSettingsScope { global, perTrack }
 
 enum ReverbMode { off, room, hall }
 
+enum AdditionalAudioEffect {
+  off('Off'),
+  tape('Tape'),
+  vinyl('Vinyl'),
+  echo('Echo'),
+  chorus('Stereo Chorus'),
+  radio('Lo-fi Radio'),
+  nightListening('Night Listening');
+
+  const AdditionalAudioEffect(this.label);
+  final String label;
+}
+
 @immutable
 class SoundEffectsSettings {
   const SoundEffectsSettings({
@@ -23,6 +36,9 @@ class SoundEffectsSettings {
     this.orbitEnabled = false,
     this.orbitIntensity = .45,
     this.orbitSpeed = 1,
+    this.additionalEffect = AdditionalAudioEffect.off,
+    this.additionalIntensity = .45,
+    this.echoDelayMs = 280,
   });
 
   final ReverbMode reverb;
@@ -32,10 +48,14 @@ class SoundEffectsSettings {
 
   /// Multiplier for one 8D cycle every 5.6 seconds at normal speed.
   final double orbitSpeed;
+  final AdditionalAudioEffect additionalEffect;
+  final double additionalIntensity;
+  final double echoDelayMs;
 
   bool get hasReverb => reverb != ReverbMode.off && reverbIntensity > 0;
   bool get hasOrbit => orbitEnabled && orbitIntensity > 0;
-  bool get isActive => hasReverb || hasOrbit;
+  bool get hasAdditionalEffect => additionalEffect != AdditionalAudioEffect.off && additionalIntensity > 0;
+  bool get isActive => hasReverb || hasOrbit || hasAdditionalEffect;
 
   SoundEffectsSettings copyWith({
     ReverbMode? reverb,
@@ -43,12 +63,18 @@ class SoundEffectsSettings {
     bool? orbitEnabled,
     double? orbitIntensity,
     double? orbitSpeed,
+    AdditionalAudioEffect? additionalEffect,
+    double? additionalIntensity,
+    double? echoDelayMs,
   }) => SoundEffectsSettings(
     reverb: reverb ?? this.reverb,
     reverbIntensity: reverbIntensity ?? this.reverbIntensity,
     orbitEnabled: orbitEnabled ?? this.orbitEnabled,
     orbitIntensity: orbitIntensity ?? this.orbitIntensity,
     orbitSpeed: orbitSpeed ?? this.orbitSpeed,
+    additionalEffect: additionalEffect ?? this.additionalEffect,
+    additionalIntensity: additionalIntensity ?? this.additionalIntensity,
+    echoDelayMs: echoDelayMs ?? this.echoDelayMs,
   );
 
   Map<String, Object> toJson() => {
@@ -57,6 +83,9 @@ class SoundEffectsSettings {
     'orbitEnabled': orbitEnabled,
     'orbitIntensity': orbitIntensity,
     'orbitSpeed': orbitSpeed,
+    'additionalEffect': additionalEffect.name,
+    'additionalIntensity': additionalIntensity,
+    'echoDelayMs': echoDelayMs,
   };
 
   factory SoundEffectsSettings.fromJson(Map value) => SoundEffectsSettings(
@@ -65,6 +94,11 @@ class SoundEffectsSettings {
     orbitEnabled: value['orbitEnabled'] == true,
     orbitIntensity: _effectValue(value['orbitIntensity'], .45, 0, 1),
     orbitSpeed: _effectValue(value['orbitSpeed'], 1, .5, 2.5),
+    additionalEffect:
+        AdditionalAudioEffect.values.where((effect) => effect.name == value['additionalEffect']).firstOrNull ??
+        AdditionalAudioEffect.off,
+    additionalIntensity: _effectValue(value['additionalIntensity'], .45, 0, 1),
+    echoDelayMs: _effectValue(value['echoDelayMs'], 280, 80, 600),
   );
 
   static double _effectValue(Object? value, double fallback, double min, double max) =>
@@ -77,10 +111,22 @@ class SoundEffectsSettings {
       reverbIntensity == other.reverbIntensity &&
       orbitEnabled == other.orbitEnabled &&
       orbitIntensity == other.orbitIntensity &&
-      orbitSpeed == other.orbitSpeed;
+      orbitSpeed == other.orbitSpeed &&
+      additionalEffect == other.additionalEffect &&
+      additionalIntensity == other.additionalIntensity &&
+      echoDelayMs == other.echoDelayMs;
 
   @override
-  int get hashCode => Object.hash(reverb, reverbIntensity, orbitEnabled, orbitIntensity, orbitSpeed);
+  int get hashCode => Object.hash(
+    reverb,
+    reverbIntensity,
+    orbitEnabled,
+    orbitIntensity,
+    orbitSpeed,
+    additionalEffect,
+    additionalIntensity,
+    echoDelayMs,
+  );
 }
 
 /// Speed and pitch follow the same playback rate, like speeding up or slowing

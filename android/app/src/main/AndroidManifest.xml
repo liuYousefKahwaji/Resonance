@@ -49,6 +49,15 @@
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+        <provider
+            android:name=".TrackShareProvider"
+            android:authorities="${applicationId}.trackshare"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/track_share_paths" />
+        </provider>
         <receiver android:name=".ResonanceUpdateReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />

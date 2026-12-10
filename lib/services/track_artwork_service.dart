@@ -56,6 +56,16 @@ class TrackArtworkService {
   }
 
   /// Capture once, before native tag writes can add/replace an embedded picture.
+  Future<void> forgetTrack(String path) async {
+    final prefs = await SharedPreferences.getInstance();
+    notifyChanged(path);
+    await Future.wait([
+      prefs.remove(_preference(path)),
+      prefs.remove(_originalPreference(path)),
+      prefs.remove(_repairPreference(path)),
+    ]);
+  }
+
   Future<void> rememberOriginal(String path) async {
     final prefs = await SharedPreferences.getInstance();
     if (prefs.containsKey(_originalPreference(path))) return;
@@ -118,6 +128,8 @@ class TrackArtworkService {
       _embedded[path] = (stamp: stamp, uri: embedded);
     }
     if (embedded != null) return embedded;
+    final storedOriginal = await _storedCover(prefs.getString(_originalPreference(path)));
+    if (storedOriginal != null) return storedOriginal;
     if (!ignoreOverride) {
       final generated = await _storedCover(prefs.getString(_repairPreference(path)));
       if (generated != null) return generated;

@@ -34,8 +34,10 @@ class CutSliderTrackShape extends SliderTrackShape with BaseSliderTrackShape {
       Paint()..color = inactive.withValues(alpha: .24),
     );
     for (final (from, to) in sections ?? [(startFraction, endFraction)]) {
-      final start = rect.left + rect.width * from;
-      final end = rect.left + rect.width * to;
+      if (!from.isFinite || !to.isFinite) continue;
+      final start = rect.left + rect.width * from.clamp(0.0, 1.0);
+      final end = rect.left + rect.width * to.clamp(0.0, 1.0);
+      if (end <= start) continue;
       canvas.drawRect(Rect.fromLTRB(start, rect.top, end, rect.bottom), Paint()..color = active.withValues(alpha: .30));
       final progressEnd = thumbCenter.dx.clamp(start, end);
       canvas.drawRect(Rect.fromLTRB(start, rect.top, progressEnd, rect.bottom), Paint()..color = active);

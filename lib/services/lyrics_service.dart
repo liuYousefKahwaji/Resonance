@@ -402,6 +402,9 @@ class LyricsService {
     final document = candidate.document ?? await _fetchLrclibById(candidate.id);
     if (document == null) return null;
     final key = _key(trackId, title, artist, album, duration);
+    final index = await _trackSelectionIndex(trackId);
+    await index.parent.create(recursive: true);
+    await index.writeAsString('$key\n', mode: FileMode.append, flush: true);
     if (candidate.id <= 0) {
       await _store('chosen_$key', document);
     } else {
@@ -628,6 +631,40 @@ class LyricsService {
   Future<File> _selectionFile(String key) async {
     final support = await getApplicationSupportDirectory();
     return File(p.join(support.path, 'lyrics', 'selection_$key.txt'));
+  }
+
+  Future<File> _trackSelectionIndex(String trackId) async {
+    final identity = Platform.isWindows ? trackId.toLowerCase() : trackId;
+    final trackKey = sha256.convert(utf8.encode(identity));
+    final support = await getApplicationSupportDirectory();
+    return File(p.join(support.path, 'lyrics', 'track-$trackKey.txt'));
+  }
+
+  Future<void> forgetTrackSelections(
+    String trackId, {
+    required String title,
+    required String artist,
+    required String album,
+    required Set<Duration?> durations,
+  }) async {
+    final index = await _trackSelectionIndex(trackId);
+    final indexed = await index.exists() ? await index.readAsLines() : const <String>[];
+    final hashedKey = RegExp(r'^[a-f0-9]{64}$');
+    final keys = {
+      ...indexed.where(hashedKey.hasMatch),
+      for (final version in {3, 4, _cacheVersion})
+        for (final time in durations) _key(trackId, title, artist, album, time, version: version),
+    };
+    for (final key in keys) {
+      final pending = _inFlight[key];
+      if (pending != null) await pending.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+      _memory.remove(key);
+      await _deleteCache(key);
+      await _deleteCache('chosen_$key');
+      final selection = await _selectionFile(key);
+      if (await selection.exists()) await selection.delete();
+    }
+    if (await index.exists()) await index.delete();
   }
 
   static String _key(

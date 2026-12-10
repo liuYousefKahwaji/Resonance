@@ -38,9 +38,11 @@ androidPlayer.pluginManager.withPlugin('com.android.library') {
     private final ResonanceSoundProcessor resonanceEffect = new ResonanceSoundProcessor();
 
     boolean setResonanceSoundEffect(int sessionId, String reverb, double reverbIntensity,
-            boolean orbitEnabled, double orbitIntensity, double orbitSpeed) {
+            boolean orbitEnabled, double orbitIntensity, double orbitSpeed,
+            String additionalEffect, double additionalIntensity, double echoDelayMs) {
         if (player == null || audioSessionId == null || audioSessionId != sessionId) return false;
-        if (!resonanceEffect.select(reverb, reverbIntensity, orbitEnabled, orbitIntensity, orbitSpeed)) return false;
+        if (!resonanceEffect.select(reverb, reverbIntensity, orbitEnabled, orbitIntensity, orbitSpeed,
+                additionalEffect, additionalIntensity, echoDelayMs)) return false;
         TrackSelectionParameters parameters = player.getTrackSelectionParameters();
         int mode = resonanceEffect.isRequested() ? AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
                 : AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED;
@@ -64,11 +66,16 @@ androidPlayer.pluginManager.withPlugin('com.android.library') {
             Boolean orbitEnabled = call.argument("orbitEnabled");
             Number orbitIntensity = call.argument("orbitIntensity");
             Number orbitSpeed = call.argument("orbitSpeed");
+            String additionalEffect = call.argument("additionalEffect");
+            Number additionalIntensity = call.argument("additionalIntensity");
+            Number echoDelayMs = call.argument("echoDelayMs");
             if (sessionId != null && sessionId > 0 && reverbIntensity != null
-                    && orbitEnabled != null && orbitIntensity != null && orbitSpeed != null) {
+                    && orbitEnabled != null && orbitIntensity != null && orbitSpeed != null
+                    && additionalIntensity != null && echoDelayMs != null) {
                 for (AudioPlayer player : players.values()) {
                     if (player.setResonanceSoundEffect(sessionId, reverb, reverbIntensity.doubleValue(),
-                            orbitEnabled, orbitIntensity.doubleValue(), orbitSpeed.doubleValue())) {
+                            orbitEnabled, orbitIntensity.doubleValue(), orbitSpeed.doubleValue(),
+                            additionalEffect, additionalIntensity.doubleValue(), echoDelayMs.doubleValue())) {
                         result.success(true);
                         return;
                     }
