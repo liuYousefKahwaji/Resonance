@@ -151,6 +151,7 @@ class PlaybackAdjustments {
   final EqualizerSettings equalizer;
   final double volumePercent;
   final SoundEffectsSettings effects;
+  final List<EffectRegion> regions;
 
   PlaybackAdjustments({
     double speed = 1.0,
@@ -159,7 +160,9 @@ class PlaybackAdjustments {
     this.volumePercent = 0,
     this.effects = const SoundEffectsSettings(),
     EqualizerSettings? equalizer,
-  }) : manualSpeed = speed,
+    List<EffectRegion> regions = const [],
+  }) : regions = regions.isEmpty ? const [] : List.unmodifiable(regions),
+       manualSpeed = speed,
        manualPitch = pitch,
        equalizer = equalizer ?? EqualizerSettings.flat;
 
@@ -168,6 +171,12 @@ class PlaybackAdjustments {
 
   static final neutral = PlaybackAdjustments();
 
+  PlaybackAdjustments atSourcePosition(Duration position) {
+    if (regions.isEmpty) return this;
+    final active = regions.where((region) => region.contains(position)).firstOrNull;
+    return active?.resolve(this) ?? copyWith(regions: const []);
+  }
+
   PlaybackAdjustments copyWith({
     double? speed,
     double? pitch,
@@ -175,7 +184,9 @@ class PlaybackAdjustments {
     double? volumePercent,
     EqualizerSettings? equalizer,
     SoundEffectsSettings? effects,
+    List<EffectRegion>? regions,
   }) => PlaybackAdjustments(
+    regions: regions ?? this.regions,
     speed: speed ?? manualSpeed,
     pitch: pitch ?? manualPitch,
     ratePreset: ratePreset ?? this.ratePreset,
@@ -191,12 +202,13 @@ class PlaybackAdjustments {
     if (effects != const SoundEffectsSettings()) 'soundEffects': effects.toJson(),
     'equalizer': equalizer.toJson(),
     'volumePercent': volumePercent,
+    if (regions.isNotEmpty) 'regions': regions.map((region) => region.toJson()).toList(),
   };
 
   factory PlaybackAdjustments.fromJson(Object? value) {
     if (value is! Map) return neutral;
-    final speed = (value['speed'] as num?)?.toDouble() ?? 1.0;
-    final pitch = (value['pitch'] as num?)?.toDouble() ?? 1.0;
+    final speed = SoundEffectsSettings._effectValue(value['speed'], 1, .5, 2);
+    final pitch = SoundEffectsSettings._effectValue(value['pitch'], 1, .5, 2);
     var equalizer = value.containsKey('equalizer')
         ? EqualizerSettings.fromJson(value['equalizer'])
         : EqualizerSettings.fromLegacyBass((value['bass'] as num?)?.toDouble() ?? 0);
@@ -221,8 +233,9 @@ class PlaybackAdjustments {
       equalizer = equalizer.selectPreset(EqualizerPreset.bassBoost).copyWith(enabled: true);
     }
     return PlaybackAdjustments(
-      speed: speed.clamp(0.5, 2.0),
-      pitch: pitch.clamp(0.5, 2.0),
+      regions: EffectRegion.readList(value['regions']),
+      speed: speed,
+      pitch: pitch,
       ratePreset: slowed ? PlaybackRatePreset.daycore : PlaybackRatePreset.fromStorage(value['ratePreset']),
       effects: effects,
       equalizer: equalizer,
@@ -239,10 +252,146 @@ class PlaybackAdjustments {
           ratePreset == other.ratePreset &&
           effects == other.effects &&
           equalizer == other.equalizer &&
-          volumePercent == other.volumePercent;
+          volumePercent == other.volumePercent &&
+          listEquals(regions, other.regions);
 
   @override
-  int get hashCode => Object.hash(manualSpeed, manualPitch, ratePreset, equalizer, volumePercent, effects);
+  int get hashCode =>
+      Object.hash(manualSpeed, manualPitch, ratePreset, equalizer, volumePercent, effects, Object.hashAll(regions));
+}
+
+/// Sparse, source-time overrides. An absent control follows the track.
+@immutable
+class EffectRegion {
+  EffectRegion({
+    required this.id,
+    required this.name,
+    required this.start,
+    required this.end,
+    Map<String, Object> overrides = const {},
+  }) : overrides = Map.unmodifiable(overrides);
+
+  static const limit = 24;
+  final String id;
+  final String name;
+  final Duration start;
+  final Duration end;
+  final Map<String, Object> overrides;
+
+  bool contains(Duration position) => start <= position && position < end;
+  bool intersects(Duration from, Duration to) => start < to && from < end;
+
+  EffectRegion copyWith({String? name, Duration? start, Duration? end, Map<String, Object>? overrides}) => EffectRegion(
+    id: id,
+    name: name ?? this.name,
+    start: start ?? this.start,
+    end: end ?? this.end,
+    overrides: overrides ?? this.overrides,
+  );
+
+  static Map<String, Object> controls(PlaybackAdjustments a) => {
+    'speed': a.manualSpeed,
+    'pitch': a.manualPitch,
+    'ratePreset': a.ratePreset.name,
+    'volumePercent': a.volumePercent,
+    'eqEnabled': a.equalizer.enabled,
+    'eqPreset': a.equalizer.preset.name,
+    for (final (index, gain) in a.equalizer.gainsDb.indexed) 'eq$index': gain,
+    ...a.effects.toJson(),
+  };
+
+  PlaybackAdjustments resolve(PlaybackAdjustments parent) {
+    final values = {...controls(parent), ...overrides};
+    final eq = parent.equalizer.copyWith(
+      enabled: values['eqEnabled'] as bool,
+      preset: EqualizerPreset.values.firstWhere((p) => p.name == values['eqPreset']),
+      gainsDb: List.generate(equalizerBandFrequencies.length, (i) => (values['eq$i'] as num).toDouble()),
+    );
+    return PlaybackAdjustments.fromJson({...values, 'soundEffects': values, 'equalizer': eq.toJson()});
+  }
+
+  Map<String, Object> toJson() => {
+    'id': id,
+    'name': name,
+    'startUs': start.inMicroseconds,
+    'endUs': end.inMicroseconds,
+    'overrides': {
+      for (final key in overrides.keys.toList()..sort())
+        key: overrides[key] is num ? (overrides[key] as num).toDouble() : overrides[key],
+    },
+  };
+
+  static List<EffectRegion> readList(Object? json) {
+    if (json is! List || json.length > limit) return const [];
+    final regions = <EffectRegion>[];
+    final ids = <String>{};
+    final defaults = controls(PlaybackAdjustments.neutral);
+    for (final row in json) {
+      if (row is! Map ||
+          row['id'] is! String ||
+          row['name'] is! String ||
+          row['startUs'] is! int ||
+          row['endUs'] is! int ||
+          row['overrides'] is! Map) {
+        return const [];
+      }
+      final id = row['id'] as String;
+      final name = row['name'] as String;
+      final start = Duration(microseconds: row['startUs'] as int);
+      final end = Duration(microseconds: row['endUs'] as int);
+      if (id.isEmpty ||
+          id.length > 100 ||
+          name.length > 100 ||
+          !ids.add(id) ||
+          start < Duration.zero ||
+          end <= start ||
+          regions.any((r) => r.intersects(start, end))) {
+        return const [];
+      }
+      final data = row['overrides'] as Map;
+      final overrides = <String, Object>{};
+      for (final key in defaults.keys) {
+        final value = data[key];
+        final fallback = defaults[key];
+        if (fallback is num && value is num && value.isFinite) {
+          overrides[key] = key.startsWith('eq') && key != 'echoDelayMs'
+              ? value.clamp(-12, 12).toDouble()
+              : value.toDouble();
+        } else if (fallback is bool && value is bool) {
+          overrides[key] = value;
+        } else if (value is String &&
+            switch (key) {
+              'ratePreset' => PlaybackRatePreset.values.any((p) => p.name == value),
+              'eqPreset' => EqualizerPreset.values.any((p) => p.name == value),
+              'reverb' => ReverbMode.values.any((p) => p.name == value),
+              'additionalEffect' => AdditionalAudioEffect.values.any((p) => p.name == value),
+              _ => false,
+            }) {
+          overrides[key] = value;
+        }
+      }
+      regions.add(EffectRegion(id: id, name: name, start: start, end: end, overrides: overrides));
+    }
+    return regions..sort((a, b) => a.start.compareTo(b.start));
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is EffectRegion &&
+      id == other.id &&
+      name == other.name &&
+      start == other.start &&
+      end == other.end &&
+      mapEquals(overrides, other.overrides);
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    name,
+    start,
+    end,
+    Object.hashAllUnordered(overrides.entries.map((entry) => Object.hash(entry.key, entry.value))),
+  );
 }
 
 /// Positive trims use the same 1–2x range as the main volume booster, without
@@ -290,6 +439,8 @@ class PlaybackPreferenceStore {
   static const rangesKey = 'per_track_playback_ranges_v1';
 
   final SharedPreferences _preferences;
+  final _temporary = <String>{};
+  void markTemporary(String path) => _temporary.add(playbackTrackIdentity(path));
   Map<String, Object> _ranges;
   Future<void> _rangeWriteQueue = Future<void>.value();
   Map<String, int> _positions;
@@ -347,11 +498,12 @@ class PlaybackPreferenceStore {
         rangesKey,
         jsonEncode({
           for (final entry in updated.entries)
-            entry.key: switch (entry.value) {
-              final PlaybackRange range => range.toJson(),
-              final MultiCut cut => cut.toJson(),
-              _ => throw StateError('Unrecognized playback edit'),
-            },
+            if (!_temporary.contains(entry.key))
+              entry.key: switch (entry.value) {
+                final PlaybackRange range => range.toJson(),
+                final MultiCut cut => cut.toJson(),
+                _ => throw StateError('Unrecognized playback edit'),
+              },
         }),
       );
       if (written) _ranges = updated;
@@ -418,7 +570,10 @@ class PlaybackPreferenceStore {
           ? adjustments.copyWith(volumePercent: adjustmentsFor(source).volumePercent)
           : adjustments;
       _trimOldest(updated);
-      final encoded = <String, Object?>{for (final entry in updated.entries) entry.key: entry.value.toJson()};
+      final encoded = <String, Object?>{
+        for (final entry in updated.entries)
+          if (!_temporary.contains(entry.key)) entry.key: entry.value.toJson(),
+      };
       final written = await _preferences.setString(_adjustmentsKey, jsonEncode(encoded));
       if (written) _adjustments = updated;
       return written;
@@ -433,7 +588,10 @@ class PlaybackPreferenceStore {
       _trimOldest(updated);
       final written = await _preferences.setString(
         _adjustmentsKey,
-        jsonEncode({for (final entry in updated.entries) entry.key: entry.value.toJson()}),
+        jsonEncode({
+          for (final entry in updated.entries)
+            if (!_temporary.contains(entry.key)) entry.key: entry.value.toJson(),
+        }),
       );
       if (written) _adjustments = updated;
       return written;
@@ -445,7 +603,10 @@ class PlaybackPreferenceStore {
     return _enqueueAdjustmentWrite(() async {
       if (!_adjustments.containsKey(identity)) return true;
       final updated = Map<String, PlaybackAdjustments>.from(_adjustments)..remove(identity);
-      final encoded = <String, Object?>{for (final entry in updated.entries) entry.key: entry.value.toJson()};
+      final encoded = <String, Object?>{
+        for (final entry in updated.entries)
+          if (!_temporary.contains(entry.key)) entry.key: entry.value.toJson(),
+      };
       final written = await _preferences.setString(_adjustmentsKey, jsonEncode(encoded));
       if (written) _adjustments = updated;
       return written;
@@ -493,9 +654,13 @@ class PlaybackPreferenceStore {
     }
   }
 
-  static void _trimOldest<T>(Map<String, T> values) {
-    while (values.length > _maximumEntries) {
-      values.remove(values.keys.first);
+  void _trimOldest<T>(Map<String, T> values) {
+    if (values.length <= _maximumEntries) return;
+    final keys = values.keys
+        .where((k) => !_temporary.contains(k) && !p.basename(p.dirname(k)).startsWith('reso-edition-'))
+        .toList();
+    for (final key in keys.take(keys.length > _maximumEntries ? keys.length - _maximumEntries : 0)) {
+      values.remove(key);
     }
   }
 }

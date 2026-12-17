@@ -1,3 +1,8 @@
+import '../studio/studio_screen.dart';
+import '../studio/file_information.dart';
+import '../../widgets/player/share_composer.dart';
+import '../../widgets/player/external_playlist.dart';
+import '../../widgets/player/track_audio_actions.dart';
 import 'package:resonance/widgets/player/song_video_selector.dart';
 import 'package:resonance/widgets/player/lyrics_picker.dart';
 import 'package:resonance/widgets/common/resonance_dialog.dart';
@@ -416,6 +421,8 @@ class _StandalonePlayerGestureSurfaceState extends State<StandalonePlayerGesture
 }
 
 class StandalonePlayerScreen extends StatefulWidget {
+  static int _count = 0;
+  static bool get visible => _count > 0;
   final bool playlistTrack;
   final bool syncPeer;
   final VoidCallback? onLibraryChanged;
@@ -512,6 +519,7 @@ class _StandalonePlayerScreenState extends State<StandalonePlayerScreen> {
   @override
   void initState() {
     super.initState();
+    StandalonePlayerScreen._count++;
     if (widget.syncPeer) SyncSessionService.instance.addListener(_onSyncChanged);
   }
 
@@ -525,6 +533,7 @@ class _StandalonePlayerScreenState extends State<StandalonePlayerScreen> {
 
   @override
   void dispose() {
+    StandalonePlayerScreen._count--;
     _coveringRoute?.removeListener(_routeCovered);
     unawaited(_videoHandler?.standaloneVideo.showSong());
     if (widget.syncPeer) SyncSessionService.instance.removeListener(_onSyncChanged);
@@ -574,7 +583,9 @@ class _StandalonePlayerScreenState extends State<StandalonePlayerScreen> {
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop) _popRequested = false;
             if (didPop) unawaited(handler.standaloneVideo.showSong());
-            if (didPop && widget.playlistTrack) handler.setStandalonePresentation(false);
+            if (didPop && widget.playlistTrack && !handler.isExternal(handler.mediaItem.value?.id ?? '')) {
+              handler.setStandalonePresentation(false);
+            }
           },
           child: StandaloneGradientSurface(
             colors: gradientColors,
@@ -583,6 +594,17 @@ class _StandalonePlayerScreenState extends State<StandalonePlayerScreen> {
               child: Scaffold(
                 backgroundColor: Colors.transparent,
                 appBar: AppBar(
+                  bottom: item != null && handler.isExternal(item.id)
+                      ? PreferredSize(
+                          preferredSize: const Size.fromHeight(48),
+                          child: ExternalPlaylistBar(
+                            handler: handler,
+                            path: item.id,
+                            title: item.title,
+                            artist: item.artist ?? '',
+                          ),
+                        )
+                      : null,
                   backgroundColor: Colors.transparent,
                   surfaceTintColor: Colors.transparent,
                   elevation: 0,
@@ -596,7 +618,11 @@ class _StandalonePlayerScreenState extends State<StandalonePlayerScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        widget.syncPeer ? context.tr("PLAYING WITH") : context.tr("PLAYING FROM"),
+                        item != null && handler.isExternal(item.id)
+                            ? context.tr(handler.isEdition(item.id) ? 'Resonance track' : 'Opened file')
+                            : widget.syncPeer
+                            ? context.tr("PLAYING WITH")
+                            : context.tr("PLAYING FROM"),
                         style: theme.textTheme.labelSmall?.copyWith(
                           fontSize: 9,
                           fontWeight: FontWeight.w700,
@@ -624,6 +650,36 @@ class _StandalonePlayerScreenState extends State<StandalonePlayerScreen> {
                     ],
                   ),
                   actions: [
+                    if (item != null && !widget.syncPeer)
+                      PopupMenuButton<String>(
+                        tooltip: context.tr('Track tools'),
+                        onSelected: (tool) {
+                          if (tool == 'studio') {
+                            openStudio(context, handler, item.id, item.title);
+                          } else if (tool == 'info') {
+                            showFileInformation(context, handler, item.id, item.title);
+                          } else {
+                            shareSelectedLyrics(context, handler, item.id, item.title, null);
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'studio',
+                            child: Text(context.tr(item.id.startsWith('http') ? 'Download to edit' : 'Open in Studio')),
+                          ),
+                          if (!item.id.startsWith('http')) ...[
+                            PopupMenuItem(value: 'info', child: Text(context.tr('File information'))),
+                          ],
+                          PopupMenuItem(value: 'lyrics', child: Text(context.tr('Share lyrics'))),
+                        ],
+                      ),
+                    if (item != null && !item.id.startsWith('http') && !widget.syncPeer)
+                      IconButton(
+                        tooltip: context.tr('Share track'),
+                        icon: const Icon(Icons.share_outlined),
+                        onPressed: () =>
+                            showTrackAudioAction(context, handler, item.id, item.title, TrackAudioAction.share),
+                      ),
                     if (item != null && !item.id.startsWith('http') && !widget.syncPeer)
                       IconButton(
                         tooltip: handler.currentPlaybackRange.isFull
@@ -633,7 +689,9 @@ class _StandalonePlayerScreenState extends State<StandalonePlayerScreen> {
                           Icons.content_cut_rounded,
                           color: handler.currentPlaybackRange.isFull ? null : theme.colorScheme.primary,
                         ),
-                        onPressed: () => showPlaybackRangeDialog(context, handler, item.id, item.title),
+                        onPressed: handler.isExternal(item.id) && handler.isLockedMix(item.id)
+                            ? null
+                            : () => showPlaybackRangeDialog(context, handler, item.id, item.title),
                       ),
                     if (!widget.syncPeer && item != null)
                       TrackLinkMenu(
@@ -972,6 +1030,39 @@ class _LyricsPanelState extends State<_LyricsPanel> with SingleTickerProviderSta
   bool _loading = true;
   int _generation = 0;
   int _activeLine = -1;
+
+  Future<void> _lineActions(LyricLine line) async {
+    final item = widget.item;
+    if (item == null || widget.handler.isLockedMix(item.id)) return;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      builder: (context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(title: Text(line.text, maxLines: 2, overflow: TextOverflow.ellipsis)),
+          ListTile(
+            leading: const Icon(Icons.share_outlined),
+            title: Text(context.tr('Share lyrics')),
+            onTap: () => Navigator.pop(context, 'share'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.timer_outlined),
+            title: Text(context.tr('Edit lyrics in Studio')),
+            onTap: () => Navigator.pop(context, 'edit'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || widget.item?.id != item.id) return;
+    if (action == 'share') {
+      await shareSelectedLyrics(context, widget.handler, item.id, item.title, _document, firstLineText: line.text);
+    } else if (action == 'edit') {
+      await openStudio(context, widget.handler, item.id, item.title, editLyrics: true);
+      if (mounted) await _load();
+    }
+  }
+
   _LyricsFollowState _followState = _LyricsFollowState.following;
   StreamSubscription<Duration>? _positionSubscription;
   final ValueNotifier<Duration> _lyricPosition = ValueNotifier(Duration.zero);
@@ -1167,7 +1258,7 @@ class _LyricsPanelState extends State<_LyricsPanel> with SingleTickerProviderSta
   Duration _interpolatedPosition() {
     if (!_anchorPlaying) return _anchorPosition;
     final elapsed = _interpolationClock.elapsed - _anchorClock;
-    return _anchorPosition + Duration(microseconds: (elapsed.inMicroseconds * _anchorSpeed).round());
+    return widget.handler.interpolateLyricsPosition(_anchorPosition, elapsed, _anchorSpeed);
   }
 
   void _reanchor({bool? playing, double? speed}) {
@@ -1400,6 +1491,8 @@ class _LyricsPanelState extends State<_LyricsPanel> with SingleTickerProviderSta
                       key: _lineKeys[index],
                       borderRadius: resonanceBorderRadius(context, 18),
                       onTap: line.start == null ? null : () => _seekLine(line),
+                      onLongPress: () => _lineActions(line),
+                      onSecondaryTap: () => _lineActions(line),
                       child: AnimatedScale(
                         scale: isActive ? 1.025 : 1,
                         alignment: direction == TextDirection.rtl ? Alignment.centerRight : Alignment.centerLeft,

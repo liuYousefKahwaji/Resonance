@@ -25,9 +25,9 @@ Future<File> prepareTrackShareFile(String title, String extension) async {
   return File(p.join(folder.path, 'Track - $name$extension'));
 }
 
-Future<void> shareTrackFile(File file) async {
+Future<void> shareTrackFile(File file, {bool document = false}) async {
   if (Platform.isAndroid) {
-    await const MethodChannel('resonance/share_audio').invokeMethod<void>('share', file.path);
+    await const MethodChannel('resonance/share_audio').invokeMethod<void>(document ? 'document' : 'share', file.path);
   } else if (Platform.isWindows) {
     await _copyWindowsFile(file.absolute.path);
   } else {

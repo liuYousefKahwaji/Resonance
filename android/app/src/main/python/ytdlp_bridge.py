@@ -951,7 +951,7 @@ def test_access(url: str, cookie_file) -> str:
 
 # ── download ───────────────────────────────────────────────────────────────────
 
-def download(url: str, output_dir: str, event_sink, cookie_file=None, include_cover=True, cancelled=None) -> None:
+def download(url: str, output_dir: str, event_sink, cookie_file=None, include_cover=True, cancelled=None, economical=False) -> None:
     """
     Download audio to output_dir, reporting progress via event_sink.
 
@@ -1090,7 +1090,8 @@ def download(url: str, output_dir: str, event_sink, cookie_file=None, include_co
         # Prefer a directly downloadable audio file. HLS/DASH merging would
         # make yt-dlp look for an external ffmpeg binary, which does not exist
         # in the Android Python runtime; Flutter converts the result afterward.
-        "format": "bestaudio[has_drm!=true]/best[has_drm!=true]",
+        "format": ("bestaudio[abr<=96][has_drm!=true]/worstaudio[has_drm!=true]/" if economical else "") + "bestaudio[has_drm!=true]/best[has_drm!=true]",
+        "continuedl": not economical,
         "outtmpl": output_template,
         "concurrent_fragment_downloads": 4,
         "progress_hooks": [progress_hook],
@@ -1110,7 +1111,7 @@ def download(url: str, output_dir: str, event_sink, cookie_file=None, include_co
     try:
         _check_cancelled(cancelled)
         event_sink.success("progress:0:Finding audio...")
-        cached = _take_audio_info(url, cookie_file)
+        cached = None if economical else _take_audio_info(url, cookie_file)
         for attempt in range(2 if cancelled is None else 1):
             try:
                 if cached is not None:

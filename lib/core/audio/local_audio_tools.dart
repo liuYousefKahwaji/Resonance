@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'package:ffmpeg_kit_audio_flutter/ffmpeg_session.dart';
 
 import 'package:ffmpeg_kit_audio_flutter/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_audio_flutter/ffprobe_kit.dart';
@@ -13,7 +15,54 @@ Future<String> localFfmpegBinary() async {
   return 'ffmpeg';
 }
 
-Future<void> runLocalFfmpeg(List<String> arguments) async {
+/// One owner per export. Cancelling never stops playback or unrelated FFmpeg jobs.
+class ExportCancellation {
+  bool cancelled = false;
+  Process? _process;
+  int? _session;
+  void cancel() {
+    cancelled = true;
+    _process?.kill();
+    final id = _session;
+    if (id != null) unawaited(FFmpegKit.cancel(id).catchError((Object _) {}));
+  }
+
+  void check() {
+    if (cancelled) throw const FormatException('Cancelled');
+  }
+
+  Future<void> run(List<String> args) async {
+    check();
+    if (Platform.isAndroid) {
+      final done = Completer<FFmpegSession>();
+      final session = await FFmpegKit.executeWithArgumentsAsync(args, (value) {
+        if (!done.isCompleted) done.complete(value);
+      });
+      _session = session.getSessionId();
+      try {
+        if (cancelled) cancel();
+        final result = await done.future;
+        check();
+        if (!ReturnCode.isSuccess(await result.getReturnCode())) throw StateError('Audio rendering failed.');
+      } finally {
+        _session = null;
+      }
+    } else {
+      final process = _process = await Process.start(await localFfmpegBinary(), args);
+      try {
+        if (cancelled) cancel();
+        await Future.wait([process.stdout.drain<void>(), process.stderr.drain<void>()]);
+        check();
+        if (await process.exitCode != 0) throw StateError('Audio rendering failed.');
+      } finally {
+        _process = null;
+      }
+    }
+  }
+}
+
+Future<void> runLocalFfmpeg(List<String> arguments, {ExportCancellation? cancellation}) async {
+  if (cancellation != null) return cancellation.run(arguments);
   if (Platform.isAndroid) {
     final session = await FFmpegKit.executeWithArguments(arguments);
     if (!ReturnCode.isSuccess(await session.getReturnCode())) {

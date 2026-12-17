@@ -152,6 +152,13 @@ class _FakePlayerHandler extends Fake implements PlayerHandler {
   PlaybackRange get currentPlaybackRange => playbackRangeNotifier.value;
   @override
   Duration get currentSourceDuration => const Duration(seconds: 200);
+  @override
+  Duration sourcePositionFor(Duration relative) =>
+      multiCutNotifier.value?.sourcePositionAt(relative) ?? currentPlaybackRange.source(relative);
+  @override
+  Duration relativePositionFor(Duration source) =>
+      multiCutNotifier.value?.editedPositionAt(source) ??
+      currentPlaybackRange.relative(source, sourceDuration: currentSourceDuration);
   final _base = BaseAudioHandler();
   final positions = StreamController<Duration>.broadcast();
   final durations = StreamController<Duration?>.broadcast();

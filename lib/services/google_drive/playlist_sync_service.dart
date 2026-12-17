@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
+import '../reso_package.dart';
+import '../../core/audio/track_audio_edit_store.dart';
 import 'dart:math';
 
 import 'package:flutter/widgets.dart';
@@ -47,6 +50,7 @@ class SyncedPlaylist {
   bool requiresSyncDocument;
   String? etag, error, remoteFingerprint;
   Map<String, dynamic>? pendingApply;
+  Map<String, String> appliedRecipes = {};
   int unmatched = 0;
   PlaylistSyncStatus status = PlaylistSyncStatus.waiting;
   Map<String, dynamic> toJson() => {
@@ -59,19 +63,23 @@ class SyncedPlaylist {
     'localEntries': localEntries.map((entry) => entry.toJson()).toList(),
     'requiresSyncDocument': requiresSyncDocument,
     if (pendingApply != null) 'pendingApply': pendingApply,
+    if (appliedRecipes.isNotEmpty) 'appliedRecipes': appliedRecipes,
   };
-  factory SyncedPlaylist.fromJson(Map<String, dynamic> json) => SyncedPlaylist(
-    accountId: json['accountId'] as String,
-    fileId: json['fileId'] as String,
-    number: json['number'] as int,
-    mode: PlaylistSyncMode.values.byName(json['mode'] as String),
-    document: PlaylistSyncDocument.fromJson(Map<String, dynamic>.from(json['document'] as Map)),
-    localName: json['localName'] as String,
-    requiresSyncDocument: json['requiresSyncDocument'] == true,
-    localEntries: (json['localEntries'] as List)
-        .map((value) => LocalSyncEntry.fromJson(Map<String, dynamic>.from(value as Map)))
-        .toList(),
-  )..pendingApply = json['pendingApply'] == null ? null : Map<String, dynamic>.from(json['pendingApply'] as Map);
+  factory SyncedPlaylist.fromJson(Map<String, dynamic> json) =>
+      SyncedPlaylist(
+          accountId: json['accountId'] as String,
+          fileId: json['fileId'] as String,
+          number: json['number'] as int,
+          mode: PlaylistSyncMode.values.byName(json['mode'] as String),
+          document: PlaylistSyncDocument.fromJson(Map<String, dynamic>.from(json['document'] as Map)),
+          localName: json['localName'] as String,
+          requiresSyncDocument: json['requiresSyncDocument'] == true,
+          localEntries: (json['localEntries'] as List)
+              .map((value) => LocalSyncEntry.fromJson(Map<String, dynamic>.from(value as Map)))
+              .toList(),
+        )
+        ..pendingApply = json['pendingApply'] == null ? null : Map<String, dynamic>.from(json['pendingApply'] as Map)
+        ..appliedRecipes = Map<String, String>.from(json['appliedRecipes'] as Map? ?? {});
 }
 
 typedef SyncDownload = Future<String?> Function(YoutubeTrack track, int playlist);
@@ -97,6 +105,65 @@ class PlaylistSyncService extends ChangeNotifier with WidgetsBindingObserver {
   final FileService files;
   final TrackSourceRepository sources;
   final SyncDownload? _download;
+  Future<TrackAudioSnapshot?> Function(String path)? readRecipeForSync;
+  Future<void> Function(String path, TrackAudioSnapshot recipe)? applyRecipeFromSync;
+  void trackSettingsChanged() => _schedule();
+
+  bool _isStream(String path) => Uri.tryParse(path)?.hasAuthority == true;
+
+  Future<void> _captureRecipes(SyncedPlaylist link) async {
+    final read = readRecipeForSync;
+    if (read == null) return;
+    final current = {...link.document.settings};
+    int clock = current.values.fold(link.document.clock, (clock, value) => max(clock, value.stamp.clock));
+    for (final entry in link.localEntries) {
+      final baseline = await read(entry.path);
+      if (baseline == null) continue;
+      final json = recipeJson(baseline);
+      final encoded = jsonEncode(json);
+      final observed = link.appliedRecipes[entry.path];
+      if (observed == encoded ||
+          observed == null &&
+              (current.containsKey(entry.videoId) || encoded == jsonEncode(recipeJson(neutralRecipe)))) {
+        continue;
+      }
+      final hasCuts = baseline.cut != null || !baseline.range.isFull || current[entry.videoId]?.mediaDigest != null;
+      final digest = hasCuts && !_isStream(entry.path) ? await digestFile(File(entry.path)) : null;
+      current[entry.videoId] = SyncTrackSettings(SyncStamp(++clock, _device), json, digest);
+      link.appliedRecipes[entry.path] = encoded;
+    }
+    link.document = link.document.withSettings(current);
+  }
+
+  Future<void> _applyRecipes(SyncedPlaylist link, PlaylistSyncDocument doc, List<LocalSyncEntry> entries) async {
+    final read = readRecipeForSync;
+    final apply = applyRecipeFromSync;
+    if (read == null || apply == null) return;
+    for (final entry in entries) {
+      final settings = doc.settings[entry.videoId];
+      if (settings == null) continue;
+      final before = await read(entry.path);
+      if (before == null) continue;
+      final encoded = jsonEncode(recipeJson(before));
+      final expected = link.appliedRecipes[entry.path];
+      if (expected != null && expected != encoded) continue;
+      final desired = readRecipe(settings.recipe);
+      final digest = settings.mediaDigest;
+      final useCuts = digest != null && !_isStream(entry.path) && digest == await digestFile(File(entry.path));
+      final recipe = (
+        adjustments: desired.adjustments,
+        range: useCuts ? desired.range : before.range,
+        cut: useCuts ? desired.cut : before.cut,
+        position: null,
+      );
+      final next = jsonEncode(recipeJson(recipe));
+      final latest = await read(entry.path);
+      if (latest == null || encoded != jsonEncode(recipeJson(latest))) continue;
+      if (next != encoded) await apply(entry.path, recipe);
+      link.appliedRecipes[entry.path] = next;
+    }
+  }
+
   final Duration pollInterval, debounce;
   final List<SyncedPlaylist> _links = [];
   final Set<String> _downloadAttempts = {};
@@ -412,6 +479,8 @@ class PlaylistSyncService extends ChangeNotifier with WidgetsBindingObserver {
       observedIds: link.localEntries.map((entry) => entry.id).toSet(),
     );
     link.localName = name;
+    final oldPaths = link.localEntries.map((entry) => entry.path).toSet();
+    if (desiredPaths.any((path) => !oldPaths.contains(path))) link.etag = null;
     // Persist local changes BEFORE reaching the network, including their exact
     // occurrence IDs, so a retry/restart cannot generate duplicate additions.
     final edited = link.document.active.map((entry) => entry.id).toSet();
@@ -421,6 +490,8 @@ class PlaylistSyncService extends ChangeNotifier with WidgetsBindingObserver {
     ];
     // Existing deleted IDs can only appear in stale snapshots, not a normal edit.
     link.localEntries.removeWhere((entry) => !edited.contains(entry.id));
+    link.appliedRecipes.removeWhere((path, _) => !desiredPaths.contains(path));
+    await _captureRecipes(link);
     await _save();
     if (!_current(link, generation)) return;
     final remote = DrivePlaylist(id: link.fileId, name: link.document.name);
@@ -464,12 +535,20 @@ class PlaylistSyncService extends ChangeNotifier with WidgetsBindingObserver {
             ? await sources.findLocalTracksByYoutubeIds(merged.active.map((entry) => entry.videoId))
             : <String, String>{};
         final byEntry = {for (final entry in link.localEntries) entry.id: entry.path};
+        final existingPaths = <String>{
+          for (final path in byEntry.values.toSet())
+            if (!_isStream(path) && await File(path).exists()) path,
+        };
         final localEntries = [
           for (final entry in merged.active)
             LocalSyncEntry(
               entry.id,
               entry.videoId,
-              localFiles[entry.videoId] ?? byEntry[entry.id] ?? TrackSourceRepository.canonicalUrlFor(entry.videoId),
+              existingPaths.contains(byEntry[entry.id])
+                  ? byEntry[entry.id]!
+                  : localFiles[entry.videoId] ??
+                        byEntry[entry.id] ??
+                        TrackSourceRepository.canonicalUrlFor(entry.videoId),
             ),
         ];
         final result = localEntries.map((entry) => entry.path).toList();
@@ -515,6 +594,7 @@ class PlaylistSyncService extends ChangeNotifier with WidgetsBindingObserver {
           return;
         }
         if (!_current(link, generation)) return;
+        await _applyRecipes(link, merged, localEntries);
         link.document = merged;
         link.localEntries = localEntries;
         link.localName = (await files.getPlaylistNames())[link.number] ?? merged.name;

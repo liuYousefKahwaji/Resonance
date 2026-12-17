@@ -94,7 +94,10 @@ void main() {
     await tester.pumpAndSettle();
 
     Future<void> select(String key, String label) async {
-      await tester.tap(find.byKey(Key(key)));
+      final control = find.byKey(Key(key));
+      await tester.ensureVisible(control);
+      await tester.pumpAndSettle();
+      await tester.tap(control);
       await tester.pumpAndSettle();
       final option = find.text(label).last;
       await tester.ensureVisible(option);
@@ -187,6 +190,12 @@ void main() {
 }
 
 class _FakePlayerHandler extends Fake implements PlayerHandler {
+  @override
+  PlaybackAdjustments get presetAdjustments => PlaybackAdjustments.neutral;
+  @override
+  bool get temporaryMix => false;
+  @override
+  bool isExternal(String path) => false;
   @override
   final mediaItem = (BaseAudioHandler()..mediaItem.add(const MediaItem(id: 'song1', title: 'First song'))).mediaItem;
   @override

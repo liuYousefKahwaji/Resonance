@@ -1,3 +1,5 @@
+import '../../screens/studio/studio_screen.dart';
+import '../../screens/studio/playback_presets.dart';
 import 'package:resonance/core/audio/track_audio_renderer.dart';
 import 'package:resonance/widgets/player/track_audio_actions.dart';
 import 'package:resonance/widgets/common/resonance_dialog.dart';
@@ -63,7 +65,8 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final busy = changingScope || changingPreset;
+    final locked = widget.handler.temporaryMix && widget.handler.currentMixLocked;
+    final busy = changingScope || changingPreset || locked;
     return ResonanceDialog(
       title: Text(context.tr('Playback Settings')),
       content: SizedBox(
@@ -72,14 +75,33 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
-            children: [..._presetControls(busy), const Divider(height: 28), _trackVolume(), _applyEffectsAction()],
+            children: [
+              if (!locked)
+                PlaybackPresetBar(
+                  adjustments: widget.handler.presetAdjustments,
+                  handler: widget.handler,
+                  onApply: (value) => _applyPreset(() => widget.handler.applyCurrentPreset(value)),
+                ),
+              if (!locked)
+                if (widget.handler.mediaItem.value case final track?)
+                  ListTile(
+                    leading: const Icon(Icons.graphic_eq),
+                    title: Text(context.tr('Open in Studio')),
+                    onTap: () => openStudio(context, widget.handler, track.id, track.title),
+                  ),
+              ..._presetControls(busy),
+              const Divider(height: 28),
+              if (locked) Text(context.tr('Add this track to a playlist to customize its sound.')),
+              IgnorePointer(ignoring: locked, child: _trackVolume()),
+              _applyEffectsAction(),
+            ],
           ),
         ),
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: Text(context.tr('Close'))),
         FilledButton.tonalIcon(
-          onPressed: busy
+          onPressed: (busy && !locked)
               ? null
               : () => Navigator.of(
                   context,
@@ -94,13 +116,16 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
   Widget _applyEffectsAction() => ValueListenableBuilder<PlaybackSettingsScope>(
     valueListenable: widget.handler.playbackSettingsScopeNotifier,
     builder: (context, scope, _) {
-      if (scope != PlaybackSettingsScope.perTrack) return const SizedBox.shrink();
+      if (scope != PlaybackSettingsScope.perTrack && !widget.handler.temporaryMix) return const SizedBox.shrink();
       return StreamBuilder<MediaItem?>(
         stream: widget.handler.mediaItem,
         initialData: widget.handler.mediaItem.value,
         builder: (context, snapshot) {
           final track = snapshot.data;
-          if (track == null || Uri.tryParse(track.id)?.hasAuthority == true || trackAudioCodec(track.id) == null) {
+          if (track == null ||
+              widget.handler.isExternal(track.id) ||
+              Uri.tryParse(track.id)?.hasAuthority == true ||
+              trackAudioCodec(track.id) == null) {
             return const SizedBox.shrink();
           }
           return Padding(
@@ -120,48 +145,60 @@ class _PlaybackSettingsDialogState extends State<_PlaybackSettingsDialog> {
   List<Widget> _presetControls(bool busy) {
     final handler = widget.handler;
     return [
-      ValueListenableBuilder<PlaybackSettingsScope>(
-        valueListenable: widget.handler.playbackSettingsScopeNotifier,
-        builder: (context, scope, _) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              context.tr("Apply settings to"),
-              style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 8),
-            SegmentedButton<PlaybackSettingsScope>(
-              key: const Key('playback-scope-selector'),
-              showSelectedIcon: false,
-              segments: [
-                ButtonSegment<PlaybackSettingsScope>(
-                  value: PlaybackSettingsScope.global,
-                  label: Text(context.tr("All tracks")),
-                  icon: Icon(Icons.library_music_rounded),
-                ),
-                ButtonSegment<PlaybackSettingsScope>(
-                  value: PlaybackSettingsScope.perTrack,
-                  label: Text(context.tr("Per track")),
-                  icon: Icon(Icons.music_note_rounded),
-                ),
-              ],
-              selected: {scope},
-              onSelectionChanged: changingScope || changingPreset ? null : (selection) => _setScope(selection.first),
-            ),
-            const SizedBox(height: 7),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 180),
-              child: Text(
-                scope == PlaybackSettingsScope.global
-                    ? context.tr("Use the same playback adjustments for every track.")
-                    : context.tr("Remember these settings separately for each track."),
-                key: ValueKey(scope),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-          ],
+      if (handler.temporaryMix) ...[
+        Text(
+          context.tr(handler.isEdition(handler.mediaItem.value!.id) ? 'Resonance track' : 'Preview settings'),
+          style: Theme.of(context).textTheme.titleMedium,
         ),
-      ),
+        if (handler.canResetSenderMix)
+          TextButton.icon(
+            onPressed: busy ? null : () => _applyPreset(handler.resetSenderMix),
+            icon: const Icon(Icons.restore),
+            label: Text(context.tr('Reset to sender’s mix')),
+          ),
+      ] else
+        ValueListenableBuilder<PlaybackSettingsScope>(
+          valueListenable: widget.handler.playbackSettingsScopeNotifier,
+          builder: (context, scope, _) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                context.tr("Apply settings to"),
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<PlaybackSettingsScope>(
+                key: const Key('playback-scope-selector'),
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment<PlaybackSettingsScope>(
+                    value: PlaybackSettingsScope.global,
+                    label: Text(context.tr("All tracks")),
+                    icon: Icon(Icons.library_music_rounded),
+                  ),
+                  ButtonSegment<PlaybackSettingsScope>(
+                    value: PlaybackSettingsScope.perTrack,
+                    label: Text(context.tr("Per track")),
+                    icon: Icon(Icons.music_note_rounded),
+                  ),
+                ],
+                selected: {scope},
+                onSelectionChanged: changingScope || changingPreset ? null : (selection) => _setScope(selection.first),
+              ),
+              const SizedBox(height: 7),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                child: Text(
+                  scope == PlaybackSettingsScope.global
+                      ? context.tr("Use the same playback adjustments for every track.")
+                      : context.tr("Remember these settings separately for each track."),
+                  key: ValueKey(scope),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+          ),
+        ),
       const SizedBox(height: 18),
       ValueListenableBuilder(
         valueListenable: handler.playbackRatePresetNotifier,
@@ -380,47 +417,52 @@ class _ManualPlaybackPageState extends State<_ManualPlaybackPage> {
         Padding(
           padding: const EdgeInsetsDirectional.only(end: 12),
           child: TextButton(
-            onPressed: _applying ? null : () => _apply(widget.handler.resetPlaybackAdjustments),
+            onPressed: _applying || (widget.handler.temporaryMix && widget.handler.currentMixLocked)
+                ? null
+                : () => _apply(widget.handler.resetPlaybackAdjustments),
             child: Text(context.tr('Reset')),
           ),
         ),
       ],
     ),
     body: SafeArea(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final wide = constraints.maxWidth >= 860;
-          final playback = Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _rateControls(),
-              const SizedBox(height: 24),
-              EqualizerControls(handler: widget.handler, showPresets: false),
-            ],
-          );
-          final effects = SoundEffectsControls(handler: widget.handler);
-          return SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(wide ? 32 : 16, 24, wide ? 32 : 16, 32),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 1240),
-                child: wide
-                    ? Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(flex: 6, child: playback),
-                          const SizedBox(width: 40),
-                          Expanded(flex: 4, child: effects),
-                        ],
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [playback, const Divider(height: 36), effects],
-                      ),
+      child: IgnorePointer(
+        ignoring: widget.handler.temporaryMix && widget.handler.currentMixLocked,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final wide = constraints.maxWidth >= 860;
+            final playback = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _rateControls(),
+                const SizedBox(height: 24),
+                EqualizerControls(handler: widget.handler, showPresets: false),
+              ],
+            );
+            final effects = SoundEffectsControls(handler: widget.handler);
+            return SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(wide ? 32 : 16, 24, wide ? 32 : 16, 32),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1240),
+                  child: wide
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(flex: 6, child: playback),
+                            const SizedBox(width: 40),
+                            Expanded(flex: 4, child: effects),
+                          ],
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [playback, const Divider(height: 36), effects],
+                        ),
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     ),
   );

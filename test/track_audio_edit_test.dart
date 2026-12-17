@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:resonance/core/audio/local_audio_tools.dart';
@@ -9,6 +10,62 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('render keeps the chosen WebM tags and bakes the track gain', () async {
+    final dir = await Directory.systemTemp.createTemp('resonance-edited-track-');
+    addTearDown(() => dir.delete(recursive: true));
+    final dry = File('${dir.path}/source.webm');
+    final wet = File('${dir.path}/edited.webm');
+    final ffmpeg = await localFfmpegBinary();
+    await runLocalFfmpeg([
+      '-v',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440:d=1',
+      '-c:a',
+      'libopus',
+      '-metadata:s:a:0',
+      'title=Old title',
+      dry.path,
+    ]);
+    await renderTrackAudio(
+      dry.path,
+      wet,
+      PlaybackAdjustments(volumePercent: 50),
+      displayMetadata: (title: 'Chosen title', artist: 'Chosen artist'),
+    );
+    final probed = await Process.run(ffmpeg, ['-hide_banner', '-i', wet.path]);
+    expect(probed.stderr, contains('Chosen title'));
+    expect(probed.stderr, contains('Chosen artist'));
+
+    Future<int> peak(File audio) async {
+      final decoded = await Process.run(ffmpeg, [
+        '-v',
+        'error',
+        '-i',
+        audio.path,
+        '-ac',
+        '1',
+        '-f',
+        's16le',
+        '-',
+      ], stdoutEncoding: null);
+      expect(decoded.exitCode, 0);
+      final bytes = ByteData.sublistView(Uint8List.fromList(decoded.stdout as List<int>));
+      var maximum = 0;
+      for (int i = 0; i + 1 < bytes.lengthInBytes; i += 2) {
+        final amplitude = bytes.getInt16(i, Endian.little).abs();
+        if (amplitude > maximum) maximum = amplitude;
+      }
+      return maximum;
+    }
+
+    final neutral = File('${dir.path}/neutral.webm');
+    await renderTrackAudio(dry.path, neutral, PlaybackAdjustments.neutral);
+    expect(await peak(wet) / await peak(neutral), closeTo(1.5, .08));
+  }, skip: !Platform.isWindows);
 
   test('all effect presets render decodable audio with a trimmed timeline', () async {
     final directory = await Directory.systemTemp.createTemp('resonance-audio-');

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'package:ffmpeg_kit_audio_flutter/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_audio_flutter/ffmpeg_session.dart';
@@ -15,8 +16,19 @@ const _envelopeFramesPerSecond = 20;
 class AudioEnvelope {
   final List<double> samples;
   final int framesPerSecond;
+  final List<List<double>> bands;
 
-  const AudioEnvelope({required this.samples, required this.framesPerSecond});
+  const AudioEnvelope({required this.samples, required this.framesPerSecond, this.bands = const []});
+
+  double bandAt(int band, Duration position) {
+    if (bands.isEmpty) return amplitudeAt(position);
+    final index = (position.inMicroseconds * framesPerSecond ~/ Duration.microsecondsPerSecond).clamp(
+      0,
+      bands.length - 1,
+    );
+    final values = bands[index];
+    return values[band.clamp(0, values.length - 1)];
+  }
 
   double amplitudeAt(Duration position) {
     if (samples.isEmpty || position <= Duration.zero) return samples.isEmpty ? 0 : samples.first;
@@ -73,9 +85,14 @@ AudioEnvelope audioEnvelopeFromPcm16(
 }
 
 class AudioEnvelopeAnalyzer {
-  AudioEnvelopeAnalyzer({this.cacheNamespace = 'resonance_pulse', this.sampleRate = _analysisSampleRate});
+  AudioEnvelopeAnalyzer({
+    this.cacheNamespace = 'resonance_pulse',
+    this.sampleRate = _analysisSampleRate,
+    this.spectrum = false,
+  });
   final String cacheNamespace;
   final int sampleRate;
+  final bool spectrum;
   final Map<String, ({int modified, AudioEnvelope envelope})> _memoryCache = {};
   Process? _windowsProcess;
   final Set<Future<Process>> _windowsLaunches = {};
@@ -114,7 +131,17 @@ class AudioEnvelopeAnalyzer {
         if (!decoded) return null;
       }
       if (request != _request || !await pcmFile.exists()) return null;
-      final envelope = audioEnvelopeFromPcm16(await pcmFile.readAsBytes(), inputSampleRate: sampleRate);
+      final bytes = await pcmFile.readAsBytes();
+      final rate = sampleRate, withBands = spectrum;
+      final envelope = await Isolate.run(() {
+        final amplitude = audioEnvelopeFromPcm16(bytes, inputSampleRate: rate);
+        if (!withBands || amplitude.samples.isEmpty) return amplitude;
+        return AudioEnvelope(
+          samples: amplitude.samples,
+          framesPerSecond: amplitude.framesPerSecond,
+          bands: _frequencyBands(bytes, rate),
+        );
+      });
       if (request != _request || envelope.samples.isEmpty) return null;
       if (_memoryCache.length >= 16) _memoryCache.remove(_memoryCache.keys.first);
       _memoryCache[filePath] = (modified: modified, envelope: envelope);
@@ -221,4 +248,39 @@ class AudioEnvelopeAnalyzer {
       debugPrint('[AudioEnvelopeAnalyzer] Decoder shutdown: $error');
     }
   }
+}
+
+List<List<double>> _frequencyBands(Uint8List bytes, int rate) {
+  const count = 25;
+  final frameLength = rate ~/ _envelopeFramesPerSecond;
+  final source = ByteData.sublistView(bytes);
+  final coefficients = [
+    for (var i = 0; i < count; i++)
+      2 * math.cos(2 * math.pi * 55 * math.pow((rate * .45) / 55, i / (count - 1)) / rate),
+  ];
+  final window = [for (var i = 0; i < frameLength; i++) .5 - .5 * math.cos(2 * math.pi * i / (frameLength - 1))];
+  final previous = List<double>.filled(count, 0);
+  final frames = <List<double>>[];
+  final samples = List<double>.filled(frameLength, 0);
+  for (var offset = 0; offset + frameLength <= bytes.length ~/ 2; offset += frameLength) {
+    for (var i = 0; i < frameLength; i++) {
+      samples[i] = source.getInt16((offset + i) * 2, Endian.little) / 32768 * window[i];
+    }
+    final frame = <double>[];
+    for (var band = 0; band < count; band++) {
+      final coefficient = coefficients[band];
+      double one = 0, two = 0;
+      for (final sample in samples) {
+        final value = sample + coefficient * one - two;
+        two = one;
+        one = value;
+      }
+      final power = math.max(0, one * one + two * two - coefficient * one * two);
+      final strength = math.pow(math.sqrt(power) / frameLength * 7, .5).toDouble().clamp(0.0, 1.0);
+      previous[band] += (strength - previous[band]) * (strength > previous[band] ? .65 : .3);
+      frame.add(previous[band]);
+    }
+    frames.add(frame);
+  }
+  return frames;
 }

@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:resonance/services/youtube/youtube_request.dart';
 import 'dart:async';
 import 'dart:io';
+import 'native_download_package.dart';
 import 'package:resonance/core/storage/file_service.dart';
 
 import 'package:flutter/foundation.dart';
@@ -22,7 +23,7 @@ import 'package:resonance/services/youtube/youtube_access_service.dart';
 typedef DownloadTaskRunner =
     Future<String?> Function(DownloadQueueEntry entry, void Function(double progress, String status) onProgress);
 
-/// Process-lifetime FIFO download coordinator. It deliberately lives above
+/// Process-lifetime download coordinator. It deliberately lives above
 /// Search routes so navigation and app backgrounding cannot dispose its worker.
 class DownloadQueueController extends ChangeNotifier {
   final DownloadTaskRunner? _testRunner;
@@ -70,11 +71,48 @@ class DownloadQueueController extends ChangeNotifier {
   final Map<String, Completer<String?>> _completions = {};
   bool _queueMode = false;
   bool _working = false;
+  bool _paused = false;
   int _sequence = 0;
 
   List<DownloadQueueEntry> get entries => List.unmodifiable(_entries);
   bool get queueMode => _queueMode;
   bool get isWorking => _working;
+  bool get paused => _paused;
+
+  Future<void> setPaused(bool value) async {
+    await _ready;
+    if (_disposed || _paused == value) return;
+    _paused = value;
+    _notify();
+    await _save();
+    if (!value) unawaited(_drain());
+  }
+
+  void moveWaiting(String id, int position) {
+    final old = _entries.indexWhere(
+      (entry) => entry.id == id && entry.status == DownloadQueueStatus.queued && entry.id != _activeId,
+    );
+    if (old < 0) return;
+    final entry = _entries.removeAt(old);
+    final slots = [
+      for (var i = 0; i < _entries.length; i++)
+        if (_entries[i].status == DownloadQueueStatus.queued && _entries[i].id != _activeId) i,
+    ];
+    _entries.insert(
+      position >= slots.length ? (slots.isEmpty ? old : slots.last + 1) : slots[position.clamp(0, slots.length - 1)],
+      entry,
+    );
+    _notify();
+    unawaited(_save());
+  }
+
+  void retryFailed() {
+    final ids = _entries.where((entry) => entry.status == DownloadQueueStatus.failed).map((entry) => entry.id).toList();
+    for (final id in ids) {
+      unawaited(retry(id));
+    }
+  }
+
   int get pendingCount => _entries
       .where((entry) => entry.status == DownloadQueueStatus.queued || entry.status == DownloadQueueStatus.downloading)
       .length;
@@ -182,11 +220,11 @@ class DownloadQueueController extends ChangeNotifier {
   }
 
   Future<void> _drain() async {
-    if (_working || !_loaded || _disposed) return;
+    if (_working || !_loaded || _disposed || _paused) return;
     _working = true;
     _notify();
     try {
-      while (!_disposed) {
+      while (!_disposed && !_paused) {
         final index = _entries.indexWhere((e) => e.status == DownloadQueueStatus.queued);
         if (index < 0) break;
         var entry = _entries[index];
@@ -296,6 +334,7 @@ class DownloadQueueController extends ChangeNotifier {
   Future<void> _save() {
     if (!persist) return Future.value();
     final json = jsonEncode({
+      'paused': _paused,
       'blocked': _blockedAutomatic.toList(),
       'entries': [
         for (final e in _entries)
@@ -328,6 +367,7 @@ class DownloadQueueController extends ChangeNotifier {
   Future<void> _restore() async {
     try {
       final data = jsonDecode((await SharedPreferences.getInstance()).getString(storageKey) ?? '{}') as Map;
+      _paused = data['paused'] == true;
       _blockedAutomatic.addAll((data['blocked'] as List? ?? []).whereType<String>());
       for (final raw in data['entries'] as List? ?? []) {
         if (raw is! Map || raw['url'] is! String || raw['playlist'] is! int) continue;
@@ -416,8 +456,8 @@ class DownloadQueueController extends ChangeNotifier {
         onProgress: onProgress,
         onTransferProgress: transfer,
         onTrackDownloaded: (path, videoId) async {
-          await _finishTrack(entry, path, videoId, request);
-          firstPath ??= path;
+          final saved = await _finishTrack(entry, path, videoId, request);
+          firstPath ??= saved;
         },
       );
     } else if (Platform.isAndroid) {
@@ -430,8 +470,8 @@ class DownloadQueueController extends ChangeNotifier {
         onTransferProgress: transfer,
       );
       for (final download in downloads) {
-        await _finishTrack(entry, download.localPath, download.youtubeVideoId, request);
-        firstPath ??= download.localPath;
+        final saved = await _finishTrack(entry, download.localPath, download.youtubeVideoId, request);
+        firstPath ??= saved;
       }
     } else {
       throw UnsupportedError('YouTube downloads are supported on Android and Windows');
@@ -440,7 +480,7 @@ class DownloadQueueController extends ChangeNotifier {
     return firstPath;
   }
 
-  Future<void> _finishTrack(DownloadQueueEntry entry, String path, String? videoId, YoutubeRequest request) async {
+  Future<String> _finishTrack(DownloadQueueEntry entry, String path, String? videoId, YoutubeRequest request) async {
     request.check();
     if (videoId != null) {
       await const TrackSourceRepository().saveSource(
@@ -457,12 +497,16 @@ class DownloadQueueController extends ChangeNotifier {
       await ImportService.importFiles([path], (_) {}, playlistNumber: entry.playlistNumber);
     }
     unawaited(
-      const LyricsService().prefetch(
-        trackId: path,
-        title: entry.track.title,
-        artist: entry.track.artist,
-        duration: entry.track.durationSeconds == null ? null : Duration(seconds: entry.track.durationSeconds!),
-      ),
+      const LyricsService()
+          .prefetch(
+            trackId: path,
+            title: entry.track.title,
+            artist: entry.track.artist,
+            duration: entry.track.durationSeconds == null ? null : Duration(seconds: entry.track.durationSeconds!),
+          )
+          .then((_) => NativeDownloadPackage.requestRefresh(path))
+          .catchError((Object _) {}),
     );
+    return path;
   }
 }

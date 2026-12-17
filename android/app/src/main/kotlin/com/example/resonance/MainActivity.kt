@@ -122,7 +122,7 @@ class MainActivity : AudioServiceFragmentActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "resonance/share_audio")
             .setMethodCallHandler { call, result ->
-                if (call.method != "share") {
+                if (call.method != "share" && call.method != "document") {
                     result.notImplemented()
                     return@setMethodCallHandler
                 }
@@ -133,7 +133,11 @@ class MainActivity : AudioServiceFragmentActivity() {
                     require(file.isFile && file.path.startsWith(shareRoot.path + File.separator))
                     val uri = FileProvider.getUriForFile(this, "$packageName.trackshare", file)
                     val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "audio/mpeg"
+                        type = when (file.extension.lowercase()) {
+                            "mp4" -> "video/mp4"
+                            "reso" -> if (call.method == "document") "application/octet-stream" else "application/x-resonance-track"
+                            else -> "audio/mpeg"
+                        }
                         putExtra(Intent.EXTRA_STREAM, uri)
                         clipData = ClipData.newRawUri(file.name, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -144,6 +148,7 @@ class MainActivity : AudioServiceFragmentActivity() {
                     result.error("SHARE_AUDIO", error.message, null)
                 }
             }
+        VideoExport.register(flutterEngine)
         AndroidBassBoostBridge.register(flutterEngine)
         AndroidEqualizerBridge.register(flutterEngine)
         ResonancePlaybackWidgetBridge.register(flutterEngine, applicationContext)
@@ -267,6 +272,7 @@ class MainActivity : AudioServiceFragmentActivity() {
                     }
                     "download" -> {
                         val includeCover = call.argument<Boolean>("includeCover") ?: true
+                        val economical = call.argument<Boolean>("economical") ?: false
                         val requestId = call.argument<Number>("requestId")?.toLong()
                         if (requestId == null || requestId != listeningDownloadId || activeSink == null) {
                             result.error("DOWNLOAD_LISTENER_MISSING", "Download listener is not ready", null)
@@ -299,6 +305,7 @@ class MainActivity : AudioServiceFragmentActivity() {
                                         cookiePath,
                                         includeCover,
                                         cancelled,
+                                        economical,
                                     )
                                 }
                             } catch (e: Exception) {
@@ -612,7 +619,56 @@ class MainActivity : AudioServiceFragmentActivity() {
         scheduleEntrypointDispatch()
     }
 
+    @Volatile private var openEpoch = 0
+    @Suppress("DEPRECATION")
     private fun handleLaunchIntent(sourceIntent: Intent?) {
+        val uri = when (sourceIntent?.action) {
+            Intent.ACTION_VIEW -> sourceIntent.data
+            Intent.ACTION_SEND -> sourceIntent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+                ?: sourceIntent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            else -> null
+        }
+        if (uri?.scheme == "content") {
+            sourceIntent?.action = null
+            val epoch = ++openEpoch
+            Thread {
+                var temp: File? = null
+                val action = try {
+                    val name = runCatching { contentResolver.query(uri, arrayOf("_display_name"), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    } }.getOrNull() ?: "Track"
+                    val ext = name.substringAfterLast('.', "").lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,8}")) }
+                        ?: android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(contentResolver.getType(uri)) ?: "bin"
+                    val dir = File(cacheDir, "resonance_external_tracks").apply { mkdirs() }
+                    val file = File.createTempFile("open", ".$ext", dir)
+                    temp = file
+                    requireNotNull(contentResolver.openInputStream(uri)).use { input ->
+                        file.outputStream().use { output ->
+                            val buf = ByteArray(65536)
+                            var total = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                total += n
+                                require(epoch == openEpoch && total <= 536870912 && dir.usableSpace > 1048576)
+                                output.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    mapOf("kind" to "openFile", "path" to file.path, "name" to name.take(250))
+                } catch (_: Exception) {
+                    temp?.delete()
+                    mapOf("kind" to "openFile", "path" to "")
+                }
+                runOnUiThread {
+                    if (epoch == openEpoch) {
+                        MusicRecognitionCoordinator.enqueueLaunchAction(this, action)
+                        scheduleEntrypointDispatch()
+                    }
+                }
+            }.start()
+            return
+        }
         val launchAction: Map<String, Any?>? = when (sourceIntent?.action) {
             Intent.ACTION_SEND -> {
                 val text = runCatching {

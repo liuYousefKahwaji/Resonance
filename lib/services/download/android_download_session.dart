@@ -10,7 +10,13 @@ class AndroidDownloadSession {
   static const _events = EventChannel('resonance/android_youtube/events');
   static int _nextId = 0;
 
-  static Stream<String> open(String url, String outputDir, {bool? includeCover, YoutubeRequest? request}) {
+  static Stream<String> open(
+    String url,
+    String outputDir, {
+    bool? includeCover,
+    bool economical = false,
+    YoutubeRequest? request,
+  }) {
     final id = ++_nextId;
     StreamSubscription<dynamic>? subscription;
     request?.check();
@@ -47,6 +53,7 @@ class AndroidDownloadSession {
                           'outputDir': outputDir,
                           'requestId': id,
                           if (includeCover != null) 'includeCover': includeCover,
+                          if (economical) 'economical': true,
                         })
                         .catchError((Object error, StackTrace stack) {
                           finished = true;

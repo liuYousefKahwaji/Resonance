@@ -1,3 +1,6 @@
+import '../../screens/studio/studio_screen.dart';
+import '../../screens/studio/file_information.dart';
+import '../../services/studio_library_data.dart';
 import 'package:resonance/widgets/player/track_audio_actions.dart';
 import 'package:resonance/models/playback_queue_snapshot.dart';
 import 'package:resonance/widgets/library/cover_crop_dialog.dart';
@@ -26,6 +29,7 @@ import 'package:resonance/widgets/player/playback_range_indicator.dart';
 //  5. MetadataCacheService lookup is guarded so it doesn't trigger setState
 //     if the widget was already disposed.
 
+import '../../services/download/native_download_package.dart';
 import 'dart:async';
 import 'package:resonance/models/youtube_track.dart';
 import 'package:resonance/services/download/download_queue_controller.dart';
@@ -477,6 +481,17 @@ class _TrackTileState extends State<TrackTile> with SingleTickerProviderStateMix
                                   if (!coverEdited || title != currentTitle || artist != currentArtist) rethrow;
                                 }
                                 await MetadataCacheService.set(trackPath, title, artist);
+                                final studioMetadata = await StudioLibraryData.metadata(trackPath);
+                                if (studioMetadata != null) {
+                                  await StudioLibraryData.saveMetadata(
+                                    trackPath,
+                                    title: title,
+                                    artist: artist,
+                                    album: studioMetadata['album'] as String?,
+                                    year: studioMetadata['year'] as String?,
+                                  );
+                                }
+                                NativeDownloadPackage.requestRefresh(trackPath);
                                 final updatedCover = coverRemoved ? null : coverBytes;
                                 if (coverEdited) {
                                   if (restoreOriginal) {
@@ -1061,11 +1076,31 @@ class _TrackTileContent extends StatelessWidget {
                                   );
                                 },
                               ),
+                            MenuItemButton(
+                              leadingIcon: const Icon(Icons.graphic_eq, size: 19),
+                              onPressed: () => openStudio(context, handler, trackPath, resolvedTitle),
+                              child: Text(context.tr(isStream ? 'Download to edit' : 'Open in Studio')),
+                            ),
+                            if (!isStream)
+                              MenuItemButton(
+                                leadingIcon: const Icon(Icons.info_outline, size: 19),
+                                onPressed: () => showFileInformation(context, handler, trackPath, resolvedTitle),
+                                child: Text(context.tr('File information')),
+                              ),
                             if (!isStream && (Platform.isAndroid || Platform.isWindows))
                               MenuItemButton(
-                                leadingIcon: Icon(Platform.isWindows ? Icons.copy_rounded : Icons.share_rounded, size: 19),
-                                onPressed: () => showTrackAudioAction(context, handler, trackPath, resolvedTitle, TrackAudioAction.share),
-                                child: Text(context.tr(Platform.isWindows ? 'Copy audio file' : 'Share audio file')),
+                                leadingIcon: Icon(
+                                  Platform.isWindows ? Icons.copy_rounded : Icons.share_rounded,
+                                  size: 19,
+                                ),
+                                onPressed: () => showTrackAudioAction(
+                                  context,
+                                  handler,
+                                  trackPath,
+                                  resolvedTitle,
+                                  TrackAudioAction.share,
+                                ),
+                                child: Text(context.tr('Share track')),
                               ),
                             if (!isStream)
                               MenuItemButton(

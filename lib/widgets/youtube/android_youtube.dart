@@ -12,6 +12,7 @@ import 'package:resonance/app/theme.dart';
 //     overflow on narrow screens — buttons stack cleanly instead of clipping.
 //  5. Search-results trailing icons use a Column so they don't overflow.
 
+import '../../services/download/native_download_package.dart';
 import 'dart:async';
 import 'package:resonance/widgets/common/track_link_menu.dart';
 import 'package:resonance/widgets/common/play_next_button.dart';
@@ -123,8 +124,20 @@ class AndroidYoutubeDownloader {
     return YoutubeTrack.fromJson(data);
   }
 
-  Stream<String> download(String url, String outputDir, {bool? includeCover, YoutubeRequest? request}) {
-    return AndroidDownloadSession.open(url, outputDir, includeCover: includeCover, request: request);
+  Stream<String> download(
+    String url,
+    String outputDir, {
+    bool? includeCover,
+    bool economical = false,
+    YoutubeRequest? request,
+  }) {
+    return AndroidDownloadSession.open(
+      url,
+      outputDir,
+      includeCover: includeCover,
+      economical: economical,
+      request: request,
+    );
   }
 
   Future<String> _resolveOutputDir() async {
@@ -170,53 +183,55 @@ class AndroidYoutubeDownloader {
     final done = Completer<void>();
     final convertToMp3 = await DownloadPreferences.format() == AudioDownloadFormat.mp3;
     late final StreamSubscription<String> subscription;
-    subscription = download(url, await outputDir, includeCover: convertToMp3, request: request).listen(
-      (event) {
-        if (event.startsWith(DownloadTransferProgress.marker)) {
-          final transfer = DownloadTransferProgress.parse(event);
-          if (transfer != null) onTransferProgress?.call(transfer);
-        } else if (event == 'cancelled') {
-          if (!done.isCompleted) done.completeError(const YoutubeRequestCancelled());
-        } else if (event.startsWith('progress:')) {
-          final parts = event.split(':');
-          final percentage = double.tryParse(parts.length > 1 ? parts[1] : '0') ?? 0.0;
-          onProgress(percentage, parts.length > 2 ? parts.sublist(2).join(':') : 'Downloading...');
-        } else if (event.startsWith('track-json:') || event.startsWith('track:')) {
-          final trackEvent = parseAndroidDownloadTrackEvent(event);
-          if (trackEvent == null) return;
-          final path = p.normalize(trackEvent.path);
-          final candidateId = trackEvent.videoId;
-          pendingTracks[path] = (
-            path: path,
-            title: trackEvent.title,
-            artist: trackEvent.artist,
-            coverPath: trackEvent.coverPath,
-            videoId: candidateId != null && TrackSourceRepository.isValidYoutubeVideoId(candidateId)
-                ? candidateId
-                : TrackSourceRepository.videoIdFromUrlOrId(url),
-          );
-        } else if (event == 'done') {
-          if (!done.isCompleted) done.complete();
-        } else if (event.startsWith('error:')) {
-          if (!done.isCompleted) {
-            // yt-dlp can report a later playlist-item/extractor failure after
-            // already emitting one or more complete local tracks. Preserve the
-            // successful files; console/error text must not invalidate them.
-            if (pendingTracks.isNotEmpty) {
-              done.complete();
-            } else {
-              done.completeError(_failure(event.substring('error:'.length), sourceUrl: url));
+    final economical = await DownloadPreferences.quality() == AudioDownloadQuality.economical;
+    subscription = download(url, await outputDir, includeCover: convertToMp3, economical: economical, request: request)
+        .listen(
+          (event) {
+            if (event.startsWith(DownloadTransferProgress.marker)) {
+              final transfer = DownloadTransferProgress.parse(event);
+              if (transfer != null) onTransferProgress?.call(transfer);
+            } else if (event == 'cancelled') {
+              if (!done.isCompleted) done.completeError(const YoutubeRequestCancelled());
+            } else if (event.startsWith('progress:')) {
+              final parts = event.split(':');
+              final percentage = double.tryParse(parts.length > 1 ? parts[1] : '0') ?? 0.0;
+              onProgress(percentage, parts.length > 2 ? parts.sublist(2).join(':') : 'Downloading...');
+            } else if (event.startsWith('track-json:') || event.startsWith('track:')) {
+              final trackEvent = parseAndroidDownloadTrackEvent(event);
+              if (trackEvent == null) return;
+              final path = p.normalize(trackEvent.path);
+              final candidateId = trackEvent.videoId;
+              pendingTracks[path] = (
+                path: path,
+                title: trackEvent.title,
+                artist: trackEvent.artist,
+                coverPath: trackEvent.coverPath,
+                videoId: candidateId != null && TrackSourceRepository.isValidYoutubeVideoId(candidateId)
+                    ? candidateId
+                    : TrackSourceRepository.videoIdFromUrlOrId(url),
+              );
+            } else if (event == 'done') {
+              if (!done.isCompleted) done.complete();
+            } else if (event.startsWith('error:')) {
+              if (!done.isCompleted) {
+                // yt-dlp can report a later playlist-item/extractor failure after
+                // already emitting one or more complete local tracks. Preserve the
+                // successful files; console/error text must not invalidate them.
+                if (pendingTracks.isNotEmpty) {
+                  done.complete();
+                } else {
+                  done.completeError(_failure(event.substring('error:'.length), sourceUrl: url));
+                }
+              }
             }
-          }
-        }
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (!done.isCompleted) done.completeError(error, stackTrace);
-      },
-      onDone: () {
-        if (!done.isCompleted) done.complete();
-      },
-    );
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!done.isCompleted) done.completeError(error, stackTrace);
+          },
+          onDone: () {
+            if (!done.isCompleted) done.complete();
+          },
+        );
     try {
       try {
         await done.future;
@@ -229,7 +244,7 @@ class AndroidYoutubeDownloader {
       for (final track in pendingTracks.values) {
         request?.check();
         if (convertToMp3) onProgress(99, 'Converting audio...');
-        final converted = convertToMp3
+        var converted = convertToMp3
             ? await convertAndroidYoutubeAudioToMp3(
                 track.path,
                 request: request,
@@ -242,6 +257,16 @@ class AndroidYoutubeDownloader {
         final output = File(converted);
         if (!await output.exists() || await output.length() == 0) {
           throw StateError('The download produced no audio file');
+        }
+        if (await DownloadPreferences.format() == AudioDownloadFormat.reso) {
+          converted = await NativeDownloadPackage.create(
+            converted,
+            track.title ?? historyTitle ?? p.basenameWithoutExtension(converted),
+            track.artist ?? historyArtist ?? '',
+            track.videoId,
+            () => request?.check(),
+            coverPath: track.coverPath,
+          );
         }
         await MetadataCacheService.set(
           converted,

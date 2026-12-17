@@ -48,6 +48,81 @@ class GoogleDriveService extends ChangeNotifier {
     return _folderIds.first;
   }
 
+  Future<String> syncPresetDocument(String Function(List<String>) merge) async {
+    await initialize();
+    return _run(() async {
+      if (_folderIds.isEmpty) await _refresh();
+      const name = 'Resonance.playback-presets.json';
+      final root = _folderIds.first;
+      final listing = await _json(
+        'GET',
+        '/drive/v3/files',
+        query: {
+          'q': "'$root' in parents and trashed = false and name = '$name'",
+          'fields': 'files(id),nextPageToken',
+          'pageSize': '100',
+        },
+      );
+      if (listing['nextPageToken'] != null) throw const GoogleDriveException('Too many Drive preset documents.');
+      final ids = (listing['files'] as List? ?? []).whereType<Map>().map((file) => file['id'] as String).toList()
+        ..sort();
+      final written = <String>[];
+      final primary = ids.firstOrNull;
+      String? revision;
+      if (primary != null) {
+        final metadata = await _json(
+          'GET',
+          '/drive/v2/files/${Uri.encodeComponent(primary)}',
+          query: {'fields': 'etag'},
+        );
+        revision = metadata['etag'] as String?;
+      }
+      for (final id in ids) {
+        written.add(
+          (await _request('GET', '/drive/v3/files/${Uri.encodeComponent(id)}', query: {'alt': 'media'})).body,
+        );
+      }
+      final merged = merge(written);
+      if (written.firstOrNull == merged) return merged;
+      final bytes = utf8.encode(merged);
+      if (bytes.length > 256 * 1024) throw const GoogleDriveException('The preset library is too large to sync.');
+      if (primary != null) {
+        if (revision == null || revision.isEmpty || revision.startsWith('W/')) {
+          throw const GoogleDriveException('Google Drive did not provide a safe preset revision.');
+        }
+        await _request(
+          'PUT',
+          '/upload/drive/v2/files/${Uri.encodeComponent(primary)}',
+          query: {'uploadType': 'media'},
+          bytes: bytes,
+          headers: {'Content-Type': 'application/json', 'If-Match': revision},
+        );
+      } else if (merged != '{"version":1,"presets":[]}') {
+        final boundary = 'resonance_presets_${Random.secure().nextInt(1 << 32)}';
+        final meta = jsonEncode({
+          'name': name,
+          'mimeType': 'application/json',
+          'parents': [root],
+        });
+        await _request(
+          'POST',
+          '/upload/drive/v3/files',
+          query: {'uploadType': 'multipart'},
+          bytes: [
+            ...utf8.encode(
+              '--$boundary\r\nContent-Type: application/json\r\n\r\n$meta\r\n'
+              '--$boundary\r\nContent-Type: application/json\r\n\r\n',
+            ),
+            ...bytes,
+            ...utf8.encode('\r\n--$boundary--\r\n'),
+          ],
+          headers: {'Content-Type': 'multipart/related; boundary=$boundary'},
+        );
+      }
+      return merged;
+    });
+  }
+
   /// Private media stays authenticated in memory; callers persist only file IDs.
   Future<Map<String, String>> musicHeaders(String accountId, {bool refresh = false}) async {
     final epoch = _epoch;

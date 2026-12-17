@@ -67,18 +67,21 @@ class TrackSourceRepository {
   }
 
   Future<String?> findLocalTrackByYoutubeId(String videoId) async {
-    final record = await getSourceForYoutubeId(videoId);
-    if (record == null || _isNetworkUrl(record.localPath)) return null;
-    final file = File(record.localPath);
-    if (!await file.exists()) return null;
-    await saveSource(
-      localPath: file.path,
-      youtubeVideoId: videoId,
-      method: record.method,
-      createdAt: record.createdAt,
-      lastVerifiedAt: DateTime.now().toUtc(),
-    );
-    return file.path;
+    final records = await _loadRecords();
+    for (final record in records.values.toList().reversed) {
+      if (record.youtubeVideoId != videoId || _isNetworkUrl(record.localPath)) continue;
+      if (!await File(record.localPath).exists()) continue;
+      await saveSource(
+        localPath: record.localPath,
+        youtubeVideoId: videoId,
+        method: record.method,
+        createdAt: record.createdAt,
+        lastVerifiedAt: DateTime.now().toUtc(),
+        keepCopies: true,
+      );
+      return record.localPath;
+    }
+    return null;
   }
 
   /// Read one identity snapshot for an import preview. Do not reparse/rewrite
@@ -105,6 +108,7 @@ class TrackSourceRepository {
     required TrackSourceMethod method,
     DateTime? createdAt,
     DateTime? lastVerifiedAt,
+    bool keepCopies = false,
   }) async {
     if (!isValidYoutubeVideoId(youtubeVideoId)) {
       throw ArgumentError.value(youtubeVideoId, 'youtubeVideoId', 'Invalid YouTube video ID');
@@ -115,7 +119,7 @@ class TrackSourceRepository {
     for (final entry in records.entries.toList()) {
       if (entry.value.youtubeVideoId == youtubeVideoId && entry.key != key) {
         previous ??= entry.value;
-        records.remove(entry.key);
+        if (!keepCopies && !await File(entry.value.localPath).exists()) records.remove(entry.key);
       }
     }
     final record = TrackSourceRecord(

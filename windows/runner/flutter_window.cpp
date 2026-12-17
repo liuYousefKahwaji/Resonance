@@ -1,4 +1,6 @@
 #include "flutter_window.h"
+static std::string pending_open;
+static bool open_ready = false;
 #include "media_keys_plugin.h"
 #include "music_recognition_plugin.h"
 #include "voice_chat_plugin.h"
@@ -56,6 +58,12 @@ bool FlutterWindow::OnCreate() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
+        if (call.method_name() == "readyForFiles") {
+          open_ready = true;
+          result->Success(flutter::EncodableValue(pending_open));
+          pending_open.clear();
+          return;
+        }
         if (call.method_name() == "configure") {
           const auto* arguments = std::get_if<flutter::EncodableMap>(call.arguments());
           if (arguments != nullptr) {
@@ -174,6 +182,16 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_COPYDATA && lparam) {
+    const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+    if (data->dwData == 0x5245534f && data->lpData && data->cbData > 0 && data->cbData < 131072) {
+      std::string path(static_cast<const char*>(data->lpData), data->cbData);
+      if (open_ready && shutdown_channel_) {
+        shutdown_channel_->InvokeMethod("openFile", std::make_unique<flutter::EncodableValue>(path));
+      } else { pending_open = path; }
+      return TRUE;
+    }
+  }
   if (message == WM_CLOSE) {
     LogWindowsShutdownEvent("WM_CLOSE received before Flutter/plugin dispatch");
     // Hide synchronously before any plugin or Dart callback. The user never

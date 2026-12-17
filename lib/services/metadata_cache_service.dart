@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:resonance/services/track_source_repository.dart';
+import 'studio_library_data.dart';
 
 /// Cached metadata for a single track.
 class CachedTrackMetadata {
@@ -137,6 +138,16 @@ class MetadataCacheService {
   /// fresh metadata and call [set].
   static Future<CachedTrackMetadata?> get(String filePath) async {
     await _ensureLoaded();
+    if (!_isStreamUrl(filePath)) {
+      final preferred = await StudioLibraryData.metadata(filePath);
+      if (preferred != null) {
+        return CachedTrackMetadata(
+          title: preferred['title'] as String,
+          artist: preferred['artist'] as String,
+          artworkUrl: (_cache![filePath] as Map?)?['artworkUrl'] as String?,
+        );
+      }
+    }
     final entry = _cache![filePath];
     if (entry == null || entry is! Map) return null;
 

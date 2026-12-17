@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:path/path.dart' as p;
+import 'package:resonance/services/download/download_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:resonance/services/youtube/windows_ytdlp_runner.dart';
 import 'package:resonance/widgets/youtube/windows_youtube.dart';
@@ -72,7 +73,12 @@ void main() {
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('resonance-download-regression-');
     audio = await File(p.join(directory.path, 'Song [aaaaaaaaaaa].mp3')).writeAsBytes([1, 2, 3]);
-    SharedPreferences.setMockInitialValues({'download_directory': directory.path});
+    // These fake downloads contain marker bytes. Real RESO packing is
+    // exercised with a decodable fixture in sharing_440_test.dart.
+    SharedPreferences.setMockInitialValues({
+      'download_directory': directory.path,
+      DownloadPreferences.formatKey: AudioDownloadFormat.original.name,
+    });
   });
   tearDown(() => directory.delete(recursive: true));
 

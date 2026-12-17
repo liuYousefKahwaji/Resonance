@@ -10,7 +10,9 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'edit_timeline.dart';
 import 'local_audio_tools.dart';
+import 'track_audio_renderer.dart';
 import 'multi_cut.dart';
 import 'playback_preferences.dart' show playbackTrackIdentity;
 
@@ -107,7 +109,23 @@ class MultiCutRenderer {
     }
   }
 
-  Future<File> render(String sourcePath, MultiCut cut) async {
+  Future<File> render(String sourcePath, MultiCut cut) =>
+      _prepare(sourcePath, cut.toJson(), (source, output) => multiCutRenderArguments(source, output, cut));
+
+  Future<File> renderRegions(String sourcePath, EditTimeline timeline) => _prepare(
+    sourcePath,
+    [
+      2,
+      timeline.source.inMicroseconds,
+      timeline.recipe.adjustments.toJson(),
+      timeline.recipe.range.toJson(),
+      timeline.recipe.cut?.toJson(),
+    ],
+    (source, output) =>
+        renderTrackAudioArguments(source, output, timeline.recipe.adjustments, timeline: timeline, privateExport: true),
+  );
+
+  Future<File> _prepare(String sourcePath, Object data, List<String> Function(String, String) arguments) async {
     if (_closed) throw StateError('The Multi-Cut renderer is closed.');
     final source = File(p.normalize(p.absolute(sourcePath)));
     final stat = await source.stat();
@@ -116,13 +134,16 @@ class MultiCutRenderer {
     await directory.create(recursive: true);
     if (_closed) throw StateError('The Multi-Cut renderer is closed.');
 
-    final key = '${_sourcePrefix(source.path)}${_renderKey(source, stat, cut)}';
+    final digest = sha256.convert(
+      utf8.encode(jsonEncode([1, source.path, stat.size, stat.modified.microsecondsSinceEpoch, data])),
+    );
+    final key = '${_sourcePrefix(source.path)}$digest';
     final existing = _pending[key];
     if (existing != null && !existing.cancelled) return existing.result;
     final job = _RenderJob();
     _pending[key] = job;
     _active.add(job);
-    job.result = _render(job, directory, key, source, cut).whenComplete(() {
+    job.result = _render(job, directory, key, source, arguments).whenComplete(() {
       if (identical(_pending[key], job)) _pending.remove(key);
       _active.remove(job);
     });
@@ -145,7 +166,13 @@ class MultiCutRenderer {
     await Future.wait(completions);
   }
 
-  Future<File> _render(_RenderJob job, Directory directory, String key, File source, MultiCut cut) async {
+  Future<File> _render(
+    _RenderJob job,
+    Directory directory,
+    String key,
+    File source,
+    List<String> Function(String, String) buildArguments,
+  ) async {
     final cached = File(p.join(directory.path, '$key.flac'));
     if (await _usable(cached)) {
       _checkActive(job);
@@ -161,12 +188,12 @@ class MultiCutRenderer {
     try {
       _checkActive(job);
       final output = File(p.join(temporary.path, 'cut.flac'));
-      final arguments = multiCutRenderArguments(source.path, output.path, cut);
+      final arguments = buildArguments(source.path, output.path);
       final success = Platform.isWindows
           ? await _runWindows(job, arguments)
           : Platform.isAndroid && await _runAndroid(job, arguments);
       _checkActive(job);
-      if (!success || !await _usable(output)) throw StateError('Resonance could not prepare the Multi-Cut.');
+      if (!success || !await _usable(output)) throw StateError('Resonance could not prepare the audio edit.');
       try {
         if (!await _usable(cached)) await output.rename(cached.path);
       } on FileSystemException {

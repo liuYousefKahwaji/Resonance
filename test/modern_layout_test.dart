@@ -549,6 +549,12 @@ void main() {
 
 class _Handler extends Fake implements PlayerHandler {
   @override
+  PlaybackAdjustments get presetAdjustments => PlaybackAdjustments.neutral;
+  @override
+  bool get temporaryMix => false;
+  @override
+  bool isExternal(String path) => false;
+  @override
   final activeQueueSurface = ValueNotifier<PlaybackQueueSurface?>(null);
   @override
   final speedNotifier = ValueNotifier<double>(1);
@@ -612,6 +618,10 @@ class _Handler extends Fake implements PlayerHandler {
   Duration get currentDuration => const Duration(minutes: 3);
   @override
   Duration get currentSourceDuration => currentDuration;
+  @override
+  Duration sourcePositionFor(Duration relative) => relative;
+  @override
+  Duration relativePositionFor(Duration source) => source;
   @override
   Stream<Duration> get positionStream => const Stream.empty();
   @override

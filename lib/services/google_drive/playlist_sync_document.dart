@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../reso_package.dart';
 import 'package:resonance/services/playlist_transfer_codec.dart';
 import 'package:resonance/services/track_source_repository.dart';
 
@@ -24,6 +25,30 @@ class SyncStamp implements Comparable<SyncStamp> {
       throw const FormatException('Invalid sync clock.');
     }
     return SyncStamp(value[0] as int, value[1] as String);
+  }
+}
+
+class SyncTrackSettings {
+  const SyncTrackSettings(this.stamp, this.recipe, this.mediaDigest);
+  final SyncStamp stamp;
+  final Map<String, Object?> recipe;
+  final String? mediaDigest;
+
+  Map<String, Object?> toJson() => {
+    'stamp': stamp.toJson(),
+    'recipe': recipe,
+    if (mediaDigest != null) 'mediaDigest': mediaDigest,
+  };
+
+  factory SyncTrackSettings.fromJson(dynamic value) {
+    if (value is! Map || value['recipe'] is! Map) throw const FormatException('Invalid track settings.');
+    final recipe = Map<String, Object?>.from(value['recipe']);
+    readRecipe(recipe);
+    final digest = value['mediaDigest'];
+    if (digest != null && (digest is! String || !RegExp(r'^[a-f0-9]{64}$').hasMatch(digest))) {
+      throw const FormatException('Invalid track settings source.');
+    }
+    return SyncTrackSettings(SyncStamp.fromJson(value['stamp']), recipe, digest as String?);
   }
 }
 
@@ -77,10 +102,16 @@ class PlaylistSyncDocument {
     required this.name,
     required this.nameStamp,
     required Map<String, SyncEntry> entries,
-  }) : entries = Map.unmodifiable(entries);
+    Map<String, SyncTrackSettings> settings = const {},
+  }) : entries = Map.unmodifiable(entries),
+       settings = Map.unmodifiable(settings);
   final String id, name;
   final SyncStamp nameStamp;
   final Map<String, SyncEntry> entries;
+  final Map<String, SyncTrackSettings> settings;
+
+  PlaylistSyncDocument withSettings(Map<String, SyncTrackSettings> value) =>
+      PlaylistSyncDocument(id: id, name: name, nameStamp: nameStamp, entries: entries, settings: value);
   static const maxEntries = 30000; // Includes retained deletion markers.
 
   List<SyncEntry> get active {
@@ -92,7 +123,9 @@ class PlaylistSyncDocument {
   int get clock =>
       entries.values.fold(nameStamp.clock, (value, entry) => value > entry.stamp.clock ? value : entry.stamp.clock);
   Map<String, dynamic> toJson() => {
-    'version': 1,
+    'version': settings.isEmpty ? 1 : 2,
+    if (settings.isNotEmpty)
+      'trackSettings': {for (final key in (settings.keys.toList()..sort())) key: settings[key]!.toJson()},
     'id': id,
     'name': name,
     'nameStamp': nameStamp.toJson(),
@@ -101,7 +134,7 @@ class PlaylistSyncDocument {
   String get fingerprint => jsonEncode(toJson());
   factory PlaylistSyncDocument.fromJson(Map<String, dynamic> json) {
     final raw = json['entries'];
-    if (json['version'] != 1 ||
+    if ((json['version'] != 1 && json['version'] != 2) ||
         json['id'] is! String ||
         (json['id'] as String).isEmpty ||
         (json['id'] as String).length > 200 ||
@@ -119,7 +152,21 @@ class PlaylistSyncDocument {
       if (entries.containsKey(entry.id)) throw const FormatException('Duplicate sync identity.');
       entries[entry.id] = entry;
     }
+    final settings = <String, SyncTrackSettings>{};
+    if (json['version'] == 2) {
+      final rawSettings = json['trackSettings'];
+      if (rawSettings is! Map || rawSettings.length > maxEntries) {
+        throw const FormatException('Invalid synced track settings.');
+      }
+      for (final entry in rawSettings.entries) {
+        if (entry.key is! String || !TrackSourceRepository.isValidYoutubeVideoId(entry.key)) {
+          throw const FormatException('Invalid synced track identity.');
+        }
+        settings[entry.key] = SyncTrackSettings.fromJson(entry.value);
+      }
+    }
     final document = PlaylistSyncDocument(
+      settings: settings,
       id: json['id'] as String,
       name: json['name'] as String,
       nameStamp: SyncStamp.fromJson(json['nameStamp']),
@@ -158,6 +205,13 @@ class PlaylistSyncDocument {
         merged[entry.id] = entry;
       }
     }
+    final mergedSettings = {...settings};
+    for (final entry in other.settings.entries) {
+      final previous = mergedSettings[entry.key];
+      if (previous == null || entry.value.stamp.compareTo(previous.stamp) > 0) {
+        mergedSettings[entry.key] = entry.value;
+      }
+    }
     final useOtherName = other.nameStamp.compareTo(nameStamp) > 0;
     return PlaylistSyncDocument.fromJson(
       PlaylistSyncDocument(
@@ -165,6 +219,7 @@ class PlaylistSyncDocument {
         name: useOtherName ? other.name : name,
         nameStamp: useOtherName ? other.nameStamp : nameStamp,
         entries: merged,
+        settings: mergedSettings,
       ).toJson(),
     );
   }
@@ -208,6 +263,7 @@ class PlaylistSyncDocument {
         name: renamed ?? name,
         nameStamp: renamed == null || renamed == name ? nameStamp : stamp,
         entries: updated,
+        settings: settings,
       ).toJson(),
     );
   }

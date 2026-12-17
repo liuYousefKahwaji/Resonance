@@ -136,12 +136,12 @@ class FileService {
     return sorted;
   }
 
-  Future<int> createNextPlaylist() async {
+  Future<int> createNextPlaylist({bool activate = true}) async {
     final numbers = await listPlaylistNumbers();
     final next = numbers.isEmpty ? defaultPlaylistNumber : numbers.last + 1;
     final file = await _playlistFile(next);
     await file.writeAsString("#\n");
-    await setActivePlaylistNumber(next);
+    if (activate) await setActivePlaylistNumber(next);
     await _publish(next, PlaylistMutationKind.created);
     return next;
   }
@@ -466,6 +466,7 @@ class FileService {
     Map<int, List<String>> expected = const {},
     Map<int, PlaylistSortState> sortStates = const {},
     bool manual = false,
+    bool preserveOrder = false,
   }) async {
     final numbers = replacements.keys.toList()..sort();
     final before = <int, _PlaylistSnapshot>{}, after = <int, _PlaylistSnapshot>{};
@@ -481,12 +482,14 @@ class FileService {
       }
       try {
         for (final number in numbers) {
+          attempted.add(number);
           await _writeTracks(
             number,
             await _playlistFile(number),
             replacements[number]!,
             state: sortStates[number],
             manual: manual,
+            preserveOrder: preserveOrder,
           );
           after[number] = await _snapshot(number);
         }

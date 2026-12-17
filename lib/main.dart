@@ -1,3 +1,8 @@
+import 'screens/studio/whats_new.dart';
+import 'screens/studio/playback_presets.dart';
+import 'package:file_picker/file_picker.dart';
+import 'services/external_open.dart';
+import 'services/download/native_download_package.dart';
 import 'package:resonance/widgets/youtube/download_queue_panel.dart';
 import 'package:resonance/services/track_artwork_service.dart';
 import 'package:resonance/widgets/player/playback_recovery_banner.dart';
@@ -113,13 +118,19 @@ void _shutdownLog(String event) {
   debugPrint('[Resonance shutdown ${DateTime.now().toIso8601String()}] $event');
 }
 
+String? _openingFile;
 Future<void> main(List<String> args) async {
+  if (Platform.isWindows &&
+      ((args.length == 1 && !args.first.startsWith('--')) || (args.length == 2 && args.first == '--open-file'))) {
+    _openingFile = args.last;
+  }
   WidgetsFlutterBinding.ensureInitialized();
   await initializeUpdateTestProfile();
   if (Platform.isWindows || Platform.isAndroid) {
     mk.MediaKit.ensureInitialized();
   }
   await MetadataGod.initialize();
+  unawaited(ExternalTrack.cleanup().catchError((_) {}));
 
   if (_isDesktop) {
     await windowManager.ensureInitialized();
@@ -263,6 +274,11 @@ Future<void> main(List<String> args) async {
 
   final favorites = FavoritesRepository();
   await favorites.refresh();
+  PlaylistSyncService.instance
+    ..readRecipeForSync = handler.readSyncTrackRecipe
+    ..applyRecipeFromSync = handler.applySyncedTrackRecipe;
+  NativeDownloadPackage.readSettings = (path) async =>
+      (await handler.readSyncTrackRecipe(path)) ?? (await handler.shareSnapshot(path));
   unawaited(PlaylistSyncService.instance.start().catchError((Object _) {}));
   runApp(
     MultiProvider(
@@ -436,6 +452,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
   // animates or is removed; the library is never painted for a stray frame.
   bool _showIntro = true;
   bool _showOnboarding = false;
+  bool _whatsNewScheduled = false;
   ja.AudioPlayer? _introPlayer;
   mk.Player? _windowsIntroPlayer;
   Timer? _introTimer;
@@ -474,6 +491,9 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(
+      widget.handler.initialization.then((_) => ExternalTrack.recoverImports(widget.handler)).catchError((_) {}),
+    );
     _updates = UpdateDiscoveryCoordinator(
       ready: () =>
           mounted &&
@@ -490,10 +510,26 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
     if (Platform.isAndroid) widget.handler.playbackVisualNotifier.addListener(_openStreamControlsOnFirstPlay);
     widget.handler.youtubeFailureNotifier.addListener(_showPlaybackYoutubeFailure);
     widget.handler.outputDeviceErrorNotifier.addListener(_showOutputDeviceError);
-    _initIntro();
+    if (Platform.isWindows) {
+      _windowsShutdownChannel.setMethodCallHandler((call) async {
+        if (call.method == 'openFile') unawaited(_openExternal(call.arguments as String));
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final pending = await _windowsShutdownChannel.invokeMethod<String>('readyForFiles');
+        final path = pending == null || pending.isEmpty ? _openingFile : pending;
+        _openingFile = null;
+        if (path != null && mounted) unawaited(_openExternal(path));
+      });
+    }
+    if (_openingFile == null) {
+      _initIntro();
+    } else {
+      _showIntro = false;
+    }
     DownloadQueueController.instance.addListener(_refreshCompletedDownloads);
     _loadPlaylistFromDisk();
-    _artworkSubscription = TrackArtworkService.changes.listen((_) {
+    _artworkSubscription = TrackArtworkService.changes.listen((path) {
+      NativeDownloadPackage.requestRefresh(path);
       if (mounted) setState(() => _artworkRevision++);
     });
     _playlistMutationSubscription = FileService.mutations.listen((mutation) {
@@ -563,6 +599,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
     setState(() => _showOnboarding = prefs.getBool('onboarding_completed') != true);
     if (!enabled) {
       setState(() => _showIntro = false);
+      _scheduleWhatsNew();
       return;
     }
     // A backend initialization failure must never hold the app behind a splash.
@@ -620,6 +657,30 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
     _introTimer?.cancel();
     if (mounted && _showIntro) setState(() => _showIntro = false);
     await _disposeIntroAudio();
+    _scheduleWhatsNew();
+  }
+
+  void _scheduleWhatsNew() {
+    if (_whatsNewScheduled || _showOnboarding || !mounted) return;
+    _whatsNewScheduled = true;
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 800), () async {
+        final prefs = await SharedPreferences.getInstance();
+        final context = _navigatorKey.currentState?.overlay?.context;
+        if (!mounted ||
+            context == null ||
+            !_uiVisible ||
+            _showIntro ||
+            _showOnboarding ||
+            isUpdatePromptActive ||
+            _handlingAndroidAction ||
+            widget.handler.isExternal(widget.handler.mediaItem.value?.id ?? '') ||
+            prefs.getBool(whatsNewSeenKey) == true) {
+          return;
+        }
+        await showWhatsNew(context);
+      }),
+    );
   }
 
   Future<void> _disposeIntroAudio() async {
@@ -1513,6 +1574,8 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
       }
 
       switch (actionKind) {
+        case 'openFile':
+          unawaited(_openExternal(action['path'] as String? ?? '', action['name'] as String?));
         case 'share':
           await _openSharedContent(action['text']?.toString() ?? '');
         case 'startRecognition':
@@ -1711,6 +1774,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
                   ? OnboardingScreen(
                       onFinished: () {
                         setState(() => _showOnboarding = false);
+                        _scheduleWhatsNew();
                         WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_updates.wake()));
                       },
                     )
@@ -2032,12 +2096,8 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
       final queue = DownloadQueueController.instance;
       return IconButton(
         key: const Key('root-download-queue-toggle'),
-        tooltip: Platform.isAndroid
-            ? context.tr("Download queue")
-            : queue.queueMode
-            ? context.tr("Disable download queue")
-            : context.tr("Enable download queue"),
-        onPressed: Platform.isAndroid ? _openDownloadQueue : () => queue.setQueueMode(!queue.queueMode),
+        tooltip: context.tr("Download queue"),
+        onPressed: _openDownloadQueue,
         icon: Badge(
           isLabelVisible: queue.pendingCount > 0,
           label: Text('${queue.pendingCount}'),
@@ -2545,6 +2605,13 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
                 onPressed: (favorite) =>
                     unawaited(_setTracksFavorite(selectedTracks(playlist, _selectedTrackIndices), favorite)),
               ),
+              if (!compact)
+                IconButton(
+                  icon: const Icon(Icons.tune_rounded),
+                  tooltip: context.tr('Apply preset to selected tracks'),
+                  onPressed: () =>
+                      applyPresetToSelection(context, widget.handler, selectedTracks(playlist, _selectedTrackIndices)),
+                ),
               if (!compact) ...[
                 IconButton(
                   onPressed: playlistNumbers.length > 1 ? () => _copyOrMoveSelected(move: false) : null,
@@ -2572,6 +2639,13 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
                   icon: const Icon(Icons.more_vert_rounded),
                   onSelected: _handleSelectionAction,
                   itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: _SelectionAction.preset,
+                      child: _ToolbarMenuLabel(
+                        icon: Icons.tune_rounded,
+                        label: context.tr('Apply preset to selected tracks'),
+                      ),
+                    ),
                     PopupMenuItem(
                       value: _SelectionAction.copy,
                       enabled: playlistNumbers.length > 1,
@@ -2611,6 +2685,8 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
 
   void _handleSelectionAction(_SelectionAction action) {
     switch (action) {
+      case _SelectionAction.preset:
+        unawaited(applyPresetToSelection(context, widget.handler, selectedTracks(playlist, _selectedTrackIndices)));
       case _SelectionAction.copy:
         unawaited(_copyOrMoveSelected(move: false));
       case _SelectionAction.move:
@@ -2646,6 +2722,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
   ];
 
   List<Widget> _wideLibraryActions(BuildContext context) => [
+    IconButton(onPressed: _pickExternal, icon: const Icon(Icons.file_open_outlined), tooltip: context.tr('Open file')),
     IconButton(
       onPressed: () => _importLocalTracks(context),
       icon: const Icon(Icons.add_rounded),
@@ -2680,6 +2757,10 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
         child: _ToolbarMenuLabel(icon: Icons.playlist_add_rounded, label: context.tr("Cross-website playlist import")),
       ),
       PopupMenuItem(
+        value: _ToolbarAction.openFile,
+        child: _ToolbarMenuLabel(icon: Icons.file_open_outlined, label: context.tr('Open file')),
+      ),
+      PopupMenuItem(
         value: _ToolbarAction.importLocal,
         child: _ToolbarMenuLabel(icon: Icons.add_rounded, label: context.tr("Import local tracks")),
       ),
@@ -2709,10 +2790,56 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
         unawaited(_importTransferredPlaylist(context));
       case _ToolbarAction.importExternal:
         unawaited(_importExternalPlaylist(context));
+      case _ToolbarAction.openFile:
+        unawaited(_pickExternal());
       case _ToolbarAction.importLocal:
         unawaited(_importLocalTracks(context));
       case _ToolbarAction.sync:
         unawaited(_openSync(context));
+    }
+  }
+
+  int _openEpoch = 0;
+  Future<void> _pickExternal() async {
+    final selection = await FilePicker.pickFiles();
+    final file = selection?.files.singleOrNull;
+    if (file?.path != null) await _openExternal(file!.path!, file.name);
+  }
+
+  Future<void> _openExternal(String path, [String? name]) async {
+    final epoch = ++_openEpoch;
+    try {
+      if (_showIntro) await _dismissIntro();
+      final track = await ExternalTrack.prepare(path, name);
+      if (!mounted || epoch != _openEpoch) return;
+      final nav = _navigatorKey.currentState!;
+      await widget.handler.initialization;
+      if (!mounted || epoch != _openEpoch) return;
+      await widget.handler.openExternal(
+        track.path,
+        track.title,
+        track.artist,
+        track.recipe,
+        track.cover,
+        locked: track.locked,
+      );
+      if (!mounted || epoch != _openEpoch) return;
+      unawaited(context.read<ThemeProvider>().setListeningFocus(ListeningFocus.local));
+      if (!StandalonePlayerScreen.visible) {
+        nav.popUntil((route) => route.isFirst);
+        unawaited(nav.push<void>(resonancePlayerRoute<void>(nav.context, (_) => const StandalonePlayerScreen())));
+      }
+    } catch (e) {
+      if (!mounted || epoch != _openEpoch) return;
+      final ctx = _navigatorKey.currentState?.overlay?.context;
+      if (ctx != null) {
+        ScaffoldMessenger.of(ctx).showSnackBar(
+          SnackBar(
+            content: Text(e is FormatException ? e.message : ctx.tr('Could not open this audio file.')),
+            action: SnackBarAction(label: ctx.tr('Open file'), onPressed: _pickExternal),
+          ),
+        );
+      }
     }
   }
 
@@ -3018,7 +3145,7 @@ class _MainAppState extends State<MainApp> with WidgetsBindingObserver {
   }
 }
 
-enum _ToolbarAction { refresh, transfer, importTransfer, importExternal, importLocal, sync, identify }
+enum _ToolbarAction { openFile, refresh, transfer, importTransfer, importExternal, importLocal, sync, identify }
 
 class _ToolbarMenuLabel extends StatelessWidget {
   final IconData icon;
@@ -3041,7 +3168,7 @@ class _ToolbarMenuLabel extends StatelessWidget {
 
 enum _PlaylistActionType { select, create, rename, delete, sort, favoriteAll, offline, browse }
 
-enum _SelectionAction { copy, move, remove, delete }
+enum _SelectionAction { preset, copy, move, remove, delete }
 
 class _PlaylistMenuAction {
   final _PlaylistActionType type;

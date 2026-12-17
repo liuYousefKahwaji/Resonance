@@ -1,3 +1,6 @@
+import 'package:resonance/core/audio/playback_preferences.dart';
+import 'package:resonance/core/audio/track_audio_edit_store.dart';
+import 'package:resonance/services/reso_package.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -194,6 +197,35 @@ void main() {
     });
     return (dir: dir, files: files, number: created.number, cloud: cloud, sync: sync);
   }
+
+  test('track settings travel in the cloud document and merge independently of order', () async {
+    final f = await fixture();
+    final local = <String, TrackAudioSnapshot>{};
+    f.sync.readRecipeForSync = (path) async => local[path] ?? neutralRecipe;
+    f.sync.applyRecipeFromSync = (path, recipe) async {
+      local[path] = recipe;
+    };
+    local[url(a)] = (
+      adjustments: PlaybackAdjustments(volumePercent: 50, effects: const SoundEffectsSettings(orbitEnabled: true)),
+      range: PlaybackRange.full,
+      cut: null,
+      position: null,
+    );
+    await f.sync.syncNow();
+    final sent = f.cloud.document!.settings[a]!;
+    expect(readRecipe(sent.recipe).adjustments.volumePercent, 50);
+    expect(readRecipe(sent.recipe).adjustments.effects.orbitEnabled, true);
+
+    final cloud = f.cloud.document!;
+    final updated = cloud.withSettings({
+      ...cloud.settings,
+      a: SyncTrackSettings(SyncStamp(sent.stamp.clock + 1, 'other-device'), recipeJson(neutralRecipe), null),
+    });
+    f.cloud.remote(updated);
+    await f.sync.syncNow();
+    expect(local[url(a)]?.adjustments.volumePercent, 0);
+    expect(f.cloud.document!.active.map((entry) => entry.videoId), initial.youtubeVideoIds);
+  });
 
   test('initial link preserves order/duplicates and unchanged polls avoid downloading the document', () async {
     final f = await fixture();

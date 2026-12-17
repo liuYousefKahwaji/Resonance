@@ -36,6 +36,11 @@ constexpr wchar_t kWindowTitle[] = L"Resonance";
 // common Windows "foreground lock" issue (AttachThreadInput trick) that
 // can otherwise silently make SetForegroundWindow a no-op.
 void FocusExistingInstance() {
+  const auto args = GetCommandLineArguments();
+  const std::string file = args.size() == 2 && args.front() == "--open-file" ? args.back() :
+      args.size() == 1 && args.front().find("--") != 0 ? args.front() : "";
+  int retries = file.empty() ? 0 : 80;
+  do {
   HWND existing = nullptr;
   EnumWindows([](HWND window, LPARAM output) -> BOOL {
     if (GetPropW(window, kMutexName) != nullptr) {
@@ -44,7 +49,16 @@ void FocusExistingInstance() {
     }
     return TRUE;
   }, reinterpret_cast<LPARAM>(&existing));
-  if (!existing) existing = FindWindow(nullptr, kWindowTitle);
+  if (!existing && !file.empty() && retries > 0) { Sleep(50); continue; }
+  if (!existing && file.empty()) existing = FindWindow(nullptr, kWindowTitle);
+  if (!file.empty()) {
+    DWORD_PTR accepted = 0;
+    COPYDATASTRUCT data{0x5245534f, static_cast<DWORD>(file.size()), const_cast<char*>(file.data())};
+    if (!existing || !SendMessageTimeoutW(existing, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&data),
+        SMTO_ABORTIFHUNG | SMTO_BLOCK, 3000, &accepted) || !accepted) {
+      MessageBoxW(nullptr, L"Could not open the file. Try Open file in the library.", kWindowTitle, MB_OK);
+    }
+  }
   if (!existing) {
     return;
   }
@@ -68,6 +82,8 @@ void FocusExistingInstance() {
   }
 
   BringWindowToTop(existing);
+  break;
+  } while (retries-- > 0);
 }
 
 }  // namespace

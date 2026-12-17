@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:resonance/core/storage/file_service.dart';
 import 'package:resonance/models/smart_playlist.dart';
 import 'listening_statistics.dart';
+import 'studio_library_data.dart';
 
 enum BackupMode { settings, everything }
 
@@ -40,6 +41,9 @@ class BackupService {
     'app_language',
     'intro_enabled',
     'audio_download_format',
+    'audio_download_quality',
+    'prepared_local_transitions',
+    'studio_playback_presets_v1',
     'modern_layout',
     'compact_player_controls',
     'modern_sidebar_collapsed',
@@ -79,6 +83,8 @@ class BackupService {
     'download_history_v1',
     'listening_statistics_v1',
     'smart_playlists_v1',
+    StudioLibraryData.metadataStorageKey,
+    StudioLibraryData.lyricsStorageKey,
   };
   static bool allowedKey(String key) => settingsKeys.contains(key) || dataKeys.contains(key);
   Future<BackupPreview> previewExport(BackupMode mode, {bool includeAudio = false}) async {

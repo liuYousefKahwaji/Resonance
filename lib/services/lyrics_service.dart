@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:resonance/models/lyrics.dart';
 import 'package:resonance/services/lyrics_parser.dart';
+import 'studio_library_data.dart';
 
 class LyricsLookupException implements Exception {
   const LyricsLookupException(this.message, {this.retryAt});
@@ -46,6 +47,27 @@ class LyricsService {
     return [metadata.artist, metadata.title].where((e) => e.isNotEmpty).join(' ');
   }
 
+  Future<LyricsDocument?> available(String trackId, String title, String artist, Duration? duration) async {
+    final authored = await StudioLibraryData.lyrics(trackId);
+    if (authored != null) return authored;
+    if (p.basename(p.dirname(trackId)).startsWith('reso-edition-')) {
+      return fetch(trackId: trackId, title: title, artist: artist);
+    }
+    final key = _key(trackId, title, artist, '', duration);
+    final quick = _memory[key] ?? await _readCache(key) ?? await _readCache('chosen_$key');
+    if (quick != null) return quick;
+    // Playback may use a tag duration or album different from the export probe.
+    final selection = await _trackSelectionIndex(trackId);
+    if (await selection.exists()) {
+      for (final saved in (await selection.readAsLines()).reversed) {
+        if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(saved)) continue;
+        final cached = _memory[saved] ?? await _readCache('chosen_$saved') ?? await _readCache(saved);
+        if (cached != null) return cached;
+      }
+    }
+    return _readSidecar(trackId);
+  }
+
   Future<LyricsDocument?> fetch({
     required String trackId,
     required String title,
@@ -54,6 +76,13 @@ class LyricsService {
     Duration? duration,
     bool forceRefresh = false,
   }) async {
+    final authored = await StudioLibraryData.lyrics(trackId);
+    if (authored != null && !forceRefresh) return authored;
+    if (!forceRefresh && !trackId.startsWith('http') && p.basename(p.dirname(trackId)).startsWith('reso-edition-')) {
+      final file = File('$trackId.lyrics.json');
+      if (await file.exists()) return LyricsDocument.fromJson(jsonDecode(await file.readAsString()));
+      return null;
+    }
     final key = _key(trackId, title, artist, album, duration);
     if (forceRefresh) {
       _memory.remove(key);
@@ -156,6 +185,14 @@ class LyricsService {
 
   Future<LyricsDocument?> _readSidecar(String trackId) async {
     if (trackId.startsWith('http://') || trackId.startsWith('https://')) return null;
+    final saved = File('$trackId.lyrics.json');
+    if (await saved.exists()) {
+      try {
+        return LyricsDocument.fromJson(jsonDecode(await saved.readAsString()));
+      } catch (_) {
+        // Continue to other sidecar formats if the snapshot is unreadable.
+      }
+    }
     final extension = p.extension(trackId);
     final base = extension.isEmpty ? trackId : trackId.substring(0, trackId.length - extension.length);
     for (final candidate in ['$base.ttml', '$base.TTML', '$base.lrc', '$base.LRC', '$base.txt']) {
@@ -390,6 +427,9 @@ class LyricsService {
     if (separator < 0) return metadata;
     return (title: metadata.title.substring(separator + 3), artist: metadata.title.substring(0, separator));
   }
+
+  Future<LyricsDocument?> candidateDocument(LrclibCandidate candidate) async =>
+      candidate.document ?? await _fetchLrclibById(candidate.id);
 
   Future<LyricsDocument?> selectLrclibCandidate({
     required String trackId,

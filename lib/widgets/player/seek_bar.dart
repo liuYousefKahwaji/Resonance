@@ -155,9 +155,8 @@ class _SeekBarState extends State<SeekBar> {
 
   PlaybackRange get _range => _handler?.currentPlaybackRange ?? PlaybackRange.full;
   MultiCut? get _cut => _handler?.multiCutNotifier.value;
-  Duration get _sourceDuration =>
-      _range.isFull ? _duration : _handler?.currentSourceDuration ?? _duration + _range.start;
-  Duration _sourcePosition(Duration position) => _cut?.sourcePositionAt(position) ?? _range.source(position);
+  Duration get _sourceDuration => _handler?.currentSourceDuration ?? _duration + _range.start;
+  Duration _sourcePosition(Duration position) => _handler?.sourcePositionFor(position) ?? _range.source(position);
   double _fractionForRelative(Duration position) => _sourceDuration.inMilliseconds <= 0
       ? 0
       : (_sourcePosition(position).inMilliseconds / _sourceDuration.inMilliseconds).clamp(0, 1);
@@ -393,7 +392,7 @@ class _SeekBarState extends State<SeekBar> {
                               : (value) {
                                   final sourcePosition = _sourceDuration * _clampFraction(value);
                                   final newPosition =
-                                      _cut?.editedPositionAt(sourcePosition) ??
+                                      _handler?.relativePositionFor(sourcePosition) ??
                                       _range.relative(sourcePosition, sourceDuration: _sourceDuration);
                                   setState(() {
                                     _pendingSeekPosition = newPosition;

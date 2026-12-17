@@ -12,6 +12,40 @@ import 'package:resonance/core/youtube/youtube_access_models.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  test('pause and waiting order survive restart without starting a queued job', () async {
+    final runs = <String>[];
+    Future<String> run(DownloadQueueEntry entry, void Function(double, String) progress) async {
+      runs.add(entry.track.title);
+      return '${entry.track.title}.mp3';
+    }
+
+    final controller = DownloadQueueController.forTesting(runner: run, persist: true);
+    await controller.setPaused(true);
+    unawaited(
+      controller.enqueue(const YoutubeTrack(title: 'First', artist: '', url: 'https://youtu.be/abcdefghijk'), 1),
+    );
+    unawaited(
+      controller.enqueue(const YoutubeTrack(title: 'Second', artist: '', url: 'https://youtu.be/abcdefghijl'), 1),
+    );
+    controller.moveWaiting(controller.entries.last.id, 0);
+    await controller.flush();
+    expect(runs, isEmpty);
+    controller.dispose();
+
+    final restored = DownloadQueueController.forTesting(runner: run, persist: true);
+    await restored.ready;
+    restored.resume();
+    expect(restored.paused, isTrue);
+    expect(restored.entries.map((entry) => entry.track.title), ['Second', 'First']);
+    final done = Completer<void>();
+    restored.addListener(() {
+      if (!restored.isWorking && restored.pendingCount == 0 && !done.isCompleted) done.complete();
+    });
+    await restored.setPaused(false);
+    await done.future;
+    expect(runs, ['Second', 'First']);
+    restored.dispose();
+  });
   test('rapid duplicate queue taps share one pending download', () async {
     final release = Completer<void>();
     var runCount = 0;

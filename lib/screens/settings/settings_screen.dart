@@ -1,9 +1,13 @@
+import '../studio/whats_new.dart';
+import 'download_storage_screen.dart';
+import '../../platform/desktop/file_associations.dart';
 import 'package:resonance/services/track_artwork_service.dart';
 import 'package:resonance/services/metadata_cache_service.dart';
 import 'package:resonance/widgets/common/resonance_dialog.dart';
 import 'package:resonance/widgets/player/playback_settings.dart';
 import 'dart:async';
 import 'package:resonance/services/download/download_preferences.dart';
+import 'package:resonance/services/playlist_audio_conversion.dart';
 import 'dart:io';
 import 'dart:convert';
 
@@ -90,7 +94,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   TrayMode _selectedMode = TrayMode.closeToTray;
   bool _discordEnabled = true;
   bool _introEnabled = true;
-  AudioDownloadFormat _downloadFormat = AudioDownloadFormat.original;
+  AudioDownloadFormat _downloadFormat = AudioDownloadFormat.reso;
+  ({int done, int total})? _formatConversionProgress;
   bool _androidAutoUpdates = false;
   bool _checkingUpdate = false;
   String _downloadDirectory = 'Default App Folder';
@@ -244,6 +249,64 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (scope == null || scope == _playbackSettingsScope) return;
     setState(() => _playbackSettingsScope = scope);
     await handler.setPlaybackSettingsScope(scope);
+  }
+
+  Future<void> _convertPlaylistFormat() async {
+    if (_formatConversionProgress != null) return;
+    final files = FileService();
+    final number = await files.getActivePlaylistNumber();
+    final name = (await files.getPlaylistNames())[number] ?? 'Playlist $number';
+    if (!mounted) return;
+    final format = await showResonanceDialog<PlaylistAudioFormat>(
+      context: context,
+      builder: (context) => ResonanceDialog(
+        title: Text(context.tr('Convert files in {0}', [name])),
+        content: Text(
+          context.tr(
+            'Choose a format for the local tracks in this playlist. Original files are kept and streams are skipped.',
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: Text(context.tr('Cancel'))),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(context, PlaylistAudioFormat.mp3),
+            child: Text(context.tr('Convert to MP3')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, PlaylistAudioFormat.reso),
+            child: Text(context.tr('Convert to RESO')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || format == null || _formatConversionProgress != null) return;
+    setState(() => _formatConversionProgress = (done: 0, total: 0));
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final result = await convertPlaylistAudio(
+        context.read<PlayerHandler>(),
+        number,
+        format,
+        progress: (done, total) {
+          if (mounted) setState(() => _formatConversionProgress = (done: done, total: total));
+        },
+      );
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            context.tr('{0} converted · {1} skipped · {2} failed', [result.converted, result.skipped, result.failed]),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text(context.tr('Could not finish conversion. Check the download location and try again.'))),
+      );
+    } finally {
+      if (mounted) setState(() => _formatConversionProgress = null);
+    }
   }
 
   Future<void> _loadDownloadDirectory() async {
@@ -888,6 +951,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ],
                 _Divider(),
+                ValueListenableBuilder<bool>(
+                  valueListenable: handler.preparedTransitionsNotifier,
+                  builder: (context, enabled, _) => _SettingsTile(
+                    icon: Icons.skip_next_rounded,
+                    title: context.tr('Prepare local transitions'),
+                    subtitle: context.tr('Reduce the gap between local tracks when crossfade is off.'),
+                    trailing: Switch(value: enabled, onChanged: handler.setPreparedTransitions),
+                  ),
+                ),
+                _Divider(),
                 _SettingsTile(
                   icon: Icons.restore_rounded,
                   title: context.tr("Resume Long Tracks"),
@@ -1028,11 +1101,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _SettingsTile(
                   icon: Icons.audio_file_outlined,
                   title: context.tr('Download format'),
-                  subtitle: context.tr('Original avoids conversion; MP3 is useful for other players'),
+                  subtitle: context.tr(
+                    'RESO keeps artwork and settings together. Original and MP3 save standard audio files.',
+                  ),
                   trailing: DropdownButton<AudioDownloadFormat>(
                     value: _downloadFormat,
                     underline: const SizedBox.shrink(),
                     items: [
+                      const DropdownMenuItem(value: AudioDownloadFormat.reso, child: Text('RESO')),
                       DropdownMenuItem(value: AudioDownloadFormat.original, child: Text(context.tr('Original'))),
                       const DropdownMenuItem(value: AudioDownloadFormat.mp3, child: Text('MP3')),
                     ],
@@ -1042,6 +1118,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       await DownloadPreferences.setFormat(value);
                     },
                   ),
+                ),
+                _Divider(),
+                _SettingsTile(
+                  icon: Icons.swap_horiz_rounded,
+                  title: context.tr('Convert current playlist files'),
+                  subtitle: switch (_formatConversionProgress) {
+                    (done: final done, total: final total) => context.tr('Converting tracks… {0}/{1}', [done, total]),
+                    null => context.tr('Switch local tracks between RESO and MP3.'),
+                  },
+                  trailing: _formatConversionProgress == null
+                      ? const Icon(Icons.chevron_right_rounded)
+                      : const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                  onTap: _formatConversionProgress == null ? _convertPlaylistFormat : null,
                 ),
                 _Divider(),
                 _SettingsTile(
@@ -1069,6 +1158,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     context,
                     MaterialPageRoute<void>(builder: (_) => const DownloadHistoryScreen()),
                   ),
+                ),
+                _Divider(),
+                _SettingsTile(
+                  icon: Icons.storage_rounded,
+                  title: context.tr('Download storage'),
+                  onTap: () => Navigator.of(
+                    context,
+                  ).push<void>(MaterialPageRoute(builder: (_) => const DownloadStorageScreen())),
                 ),
                 if (Platform.isAndroid || Platform.isWindows) ...[
                   _Divider(),
@@ -1172,7 +1269,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
                     child: TraySettings(selectedMode: _selectedMode, onChanged: _saveTrayMode),
                   ),
-                  if (WindowsStartup.available) ...[_Divider(), const WindowsStartupToggle()],
+                  if (WindowsStartup.available) ...[
+                    _Divider(),
+                    const WindowsStartupToggle(),
+                    const AssociationSettings(),
+                  ],
                 ],
               ),
             ],
@@ -1280,6 +1381,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: context.tr("Version"),
                   trailing: const AppVersionLabel(),
                   onTap: _handleVersionTap,
+                ),
+                _Divider(),
+                _SettingsTile(
+                  icon: Icons.auto_awesome_outlined,
+                  title: context.tr("What's New"),
+                  onTap: () => showWhatsNew(context),
                 ),
                 _Divider(),
                 _SettingsTile(

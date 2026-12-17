@@ -3,6 +3,7 @@ import 'package:resonance/services/youtube/youtube_request.dart';
 import 'package:resonance/widgets/common/resonance_dialog.dart';
 import 'package:resonance/l10n/app_strings.dart';
 import 'package:resonance/app/theme.dart';
+import '../../services/download/native_download_package.dart';
 import 'dart:async';
 import 'package:resonance/widgets/common/track_link_menu.dart';
 import 'package:resonance/widgets/common/play_next_button.dart';
@@ -314,6 +315,7 @@ class MediaDownloader {
 
     final outputTemplate = p.join(targetDir, '%(title)s [%(id)s].%(ext)s');
     final convertToMp3 = await DownloadPreferences.format() == AudioDownloadFormat.mp3;
+    final economical = await DownloadPreferences.quality() == AudioDownloadQuality.economical;
     final targetDirectory = Directory(targetDir);
     await targetDirectory.create(recursive: true);
     final downloadStartedAt = DateTime.now().subtract(const Duration(seconds: 2));
@@ -325,7 +327,7 @@ class MediaDownloader {
     int attempt = 0;
     var guest = true;
     var switchingAccount = false;
-    var cachedInfo = singleVideo ? _runner.audioInfoFor(url) : null;
+    var cachedInfo = singleVideo && !economical ? _runner.audioInfoFor(url) : null;
     var refreshFromStart = false;
 
     while (attempt < maxAttempts) {
@@ -343,7 +345,7 @@ class MediaDownloader {
 
       try {
         final arguments = <String>[
-          if (refreshFromStart) '--no-continue',
+          if (refreshFromStart || economical) '--no-continue',
           '--socket-timeout',
           '10',
           '--extractor-retries',
@@ -356,7 +358,7 @@ class MediaDownloader {
           ffmpegPath,
 
           '--format',
-          'bestaudio[has_drm!=true]/best[has_drm!=true]',
+          economical ? DownloadPreferences.economicalSelector : DownloadPreferences.bestSelector,
 
           '--concurrent-fragments',
           '4',
@@ -521,13 +523,22 @@ class MediaDownloader {
 
         Future<void> importPath(String path, {String? youtubeVideoId}) async {
           request?.check();
-          final normalized = p.normalize(path);
+          var normalized = p.normalize(path);
           if (processedPaths.add(normalized) &&
               await File(normalized).exists() &&
               await File(normalized).length() > 0) {
             final metadata = metadataById[youtubeVideoId];
             final title = metadata?.title ?? historyTitle;
             final artist = metadata?.artist ?? historyArtist;
+            if (await DownloadPreferences.format() == AudioDownloadFormat.reso) {
+              normalized = await NativeDownloadPackage.create(
+                normalized,
+                title ?? p.basenameWithoutExtension(normalized),
+                artist ?? '',
+                youtubeVideoId,
+                () => request?.check(),
+              );
+            }
             if (title != null && artist != null) {
               await MetadataCacheService.set(
                 normalized,
