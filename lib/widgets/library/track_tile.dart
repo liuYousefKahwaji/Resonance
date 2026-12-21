@@ -1,3 +1,4 @@
+import 'package:resonance/widgets/player/play_in_discord.dart';
 import '../../screens/studio/studio_screen.dart';
 import '../../screens/studio/file_information.dart';
 import '../../services/studio_library_data.dart';
@@ -1101,6 +1102,13 @@ class _TrackTileContent extends StatelessWidget {
                                   TrackAudioAction.share,
                                 ),
                                 child: Text(context.tr('Share track')),
+                              ),
+                            if (discordActionAvailable(context))
+                              MenuItemButton(
+                                leadingIcon: const Icon(Icons.headset_mic_outlined, size: 19),
+                                onPressed: () =>
+                                    playInDiscord(context, trackPath, resolvedTitle, artist: resolvedArtist),
+                                child: Text(context.tr('Play in Discord')),
                               ),
                             if (!isStream)
                               MenuItemButton(

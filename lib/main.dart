@@ -1,3 +1,4 @@
+import 'package:resonance/services/discord_bot/controller.dart';
 import 'screens/studio/whats_new.dart';
 import 'screens/studio/playback_presets.dart';
 import 'package:file_picker/file_picker.dart';
@@ -283,6 +284,7 @@ Future<void> main(List<String> args) async {
   runApp(
     MultiProvider(
       providers: [
+        ChangeNotifierProvider(create: (_) => DiscordBotController()),
         Provider<PlayerHandler>.value(value: handler),
         ChangeNotifierProvider<FavoritesRepository>.value(value: favorites),
         ChangeNotifierProvider<YoutubeAccessService>.value(value: youtubeAccessService),

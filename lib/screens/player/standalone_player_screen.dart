@@ -1,3 +1,4 @@
+import 'package:resonance/widgets/player/play_in_discord.dart';
 import '../studio/studio_screen.dart';
 import '../studio/file_information.dart';
 import '../../widgets/player/share_composer.dart';
@@ -656,6 +657,8 @@ class _StandalonePlayerScreenState extends State<StandalonePlayerScreen> {
                         onSelected: (tool) {
                           if (tool == 'studio') {
                             openStudio(context, handler, item.id, item.title);
+                          } else if (tool == discordMenuAction) {
+                            playInDiscord(context, item.id, item.title, artist: item.artist);
                           } else if (tool == 'info') {
                             showFileInformation(context, handler, item.id, item.title);
                           } else {
@@ -671,6 +674,7 @@ class _StandalonePlayerScreenState extends State<StandalonePlayerScreen> {
                             PopupMenuItem(value: 'info', child: Text(context.tr('File information'))),
                           ],
                           PopupMenuItem(value: 'lyrics', child: Text(context.tr('Share lyrics'))),
+                          if (!item.id.startsWith('http') && discordActionAvailable(context)) discordMenuItem(context),
                         ],
                       ),
                     if (item != null && !item.id.startsWith('http') && !widget.syncPeer)
@@ -700,9 +704,15 @@ class _StandalonePlayerScreenState extends State<StandalonePlayerScreen> {
                         tooltip: context.tr("Stream actions"),
                         enabled: !_savingStream,
                         icon: const Icon(Icons.more_horiz_rounded),
-                        onExtraSelected: (action) =>
-                            unawaited(_saveStandaloneStream(item, download: action == 'download')),
+                        onExtraSelected: (action) {
+                          if (action == discordMenuAction) {
+                            unawaited(playInDiscord(context, item.id, item.title, artist: item.artist));
+                          } else {
+                            unawaited(_saveStandaloneStream(item, download: action == 'download'));
+                          }
+                        },
                         extraEntries: [
+                          if (item.id.startsWith('http') && discordActionAvailable(context)) discordMenuItem(context),
                           if (!widget.playlistTrack &&
                               handler.isStandaloneStreamSession &&
                               YoutubeTrack(title: '', artist: '', url: item.id).videoId != null) ...[

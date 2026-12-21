@@ -36,7 +36,12 @@ class ShareTrack {
     this.art,
     this.lyrics,
   );
-  static Future<ShareTrack> load(PlayerHandler handler, String path, String title) async {
+  static Future<ShareTrack> load(
+    PlayerHandler handler,
+    String path,
+    String title, {
+    bool loadPresentation = true,
+  }) async {
     final stat = await File(path).stat();
     final saved = await MetadataCacheService.get(path);
     final active = handler.mediaItem.value;
@@ -49,8 +54,8 @@ class ShareTrack {
     final duration = await handler.originalDurationFor(path);
     if (duration == null || duration <= Duration.zero) throw const FormatException('Could not read the song length.');
     final profile = await handler.shareSnapshot(path);
-    final art = await cover(path);
-    final lyrics = await const LyricsService().available(path, title, artist, duration);
+    final art = loadPresentation ? await cover(path) : null;
+    final lyrics = loadPresentation ? await const LyricsService().available(path, title, artist, duration) : null;
     return ShareTrack(handler, path, title, artist, profile, duration, stat, art, lyrics);
   }
 

@@ -1,3 +1,4 @@
+import 'package:resonance/widgets/player/play_in_discord.dart';
 import 'package:resonance/models/playback_queue_snapshot.dart';
 import 'package:resonance/providers/theme_provider.dart';
 import 'package:resonance/app/route_transitions.dart';
@@ -2022,13 +2023,16 @@ class _MobileSpeedDialShelf extends StatelessWidget {
                           enabled: !busy,
                           iconColor: Colors.white,
                           onExtraSelected: (value) {
-                            if (value == 'stream') {
+                            if (value == discordMenuAction) {
+                              unawaited(playYoutubeInDiscord(context, track));
+                            } else if (value == 'stream') {
                               onStream(track);
                             } else if (value == 'download') {
                               onDownload(track);
                             }
                           },
                           extraEntries: [
+                            if (discordActionAvailable(context)) discordMenuItem(context),
                             PopupMenuItem(value: 'stream', child: Text(context.tr("Add stream"))),
                             PopupMenuItem(value: 'download', child: Text(context.tr("Download"))),
                           ],
@@ -2138,13 +2142,16 @@ class _QuickPickShelf extends StatelessWidget {
                           tooltip: context.tr("More actions"),
                           enabled: !busy,
                           onExtraSelected: (value) {
-                            if (value == 'stream') {
+                            if (value == discordMenuAction) {
+                              unawaited(playYoutubeInDiscord(context, track));
+                            } else if (value == 'stream') {
                               onStream(track);
                             } else if (value == 'download') {
                               onDownload(track);
                             }
                           },
                           extraEntries: [
+                            if (discordActionAvailable(context)) discordMenuItem(context),
                             PopupMenuItem(value: 'stream', child: Text(context.tr("Add stream"))),
                             PopupMenuItem(value: 'download', child: Text(context.tr("Download"))),
                           ],
@@ -2244,11 +2251,13 @@ class _SuggestedTrackCard extends StatelessWidget {
                 child: TrackLinkMenu(
                   trackId: track.url,
                   onExtraSelected: (action) {
+                    if (action == discordMenuAction) unawaited(playYoutubeInDiscord(context, track));
                     if (action == 'stream') onStream();
                     if (action == 'download') onDownload();
                   },
                   extraEntries: [
                     PopupMenuItem(value: 'stream', child: Text(context.tr('Add stream'))),
+                    if (discordActionAvailable(context)) discordMenuItem(context),
                     PopupMenuItem(value: 'download', child: Text(context.tr('Download'))),
                   ],
                 ),
@@ -2353,11 +2362,13 @@ class _CompactResultRow extends StatelessWidget {
               TrackLinkMenu(
                 trackId: track.url,
                 onExtraSelected: (action) {
+                  if (action == discordMenuAction) unawaited(playYoutubeInDiscord(context, track));
                   if (action == 'stream') onStream();
                   if (action == 'download') onDownload();
                 },
                 extraEntries: [
                   PopupMenuItem(value: 'stream', child: Text(context.tr('Add stream'))),
+                  if (discordActionAvailable(context)) discordMenuItem(context),
                   PopupMenuItem(value: 'download', enabled: !queued, child: Text(context.tr('Download'))),
                 ],
               ),
@@ -2449,7 +2460,11 @@ class _ResultCard extends StatelessWidget {
                       label: Text(context.tr("Play")),
                     ),
                     PlayNextButton(entry: PlaybackQueueEntry.youtube(track), surface: queueSurface),
-                    TrackLinkMenu(trackId: track.url),
+                    TrackLinkMenu(
+                      trackId: track.url,
+                      extraEntries: [if (discordActionAvailable(context)) discordMenuItem(context)],
+                      onExtraSelected: (_) => playYoutubeInDiscord(context, track),
+                    ),
                     TextButton.icon(
                       onPressed: busy ? null : onStream,
                       icon: const Icon(Icons.sensors_rounded),

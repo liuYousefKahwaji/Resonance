@@ -1,3 +1,5 @@
+import 'package:resonance/screens/settings/discord_bot_screen.dart';
+import 'package:resonance/services/discord_bot/controller.dart';
 import '../studio/whats_new.dart';
 import 'download_storage_screen.dart';
 import '../../platform/desktop/file_associations.dart';
@@ -1065,6 +1067,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
 
+            if ((Platform.isAndroid || Platform.isWindows) && context.read<DiscordBotController?>() != null)
+              _SettingsCard(
+                children: [
+                  _SettingsTile(
+                    icon: Icons.headset_mic_outlined,
+                    title: context.tr('Discord Bot'),
+                    subtitle: context.tr('Send tracks to your Discord voice channel'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      final controller = context.read<DiscordBotController>();
+                      Navigator.push<void>(
+                        context,
+                        MaterialPageRoute(builder: (_) => DiscordBotScreen(controller: controller)),
+                      );
+                    },
+                  ),
+                ],
+              ),
             if (Platform.isAndroid || Platform.isWindows) ...[
               _SectionHeader(label: context.tr("YouTube Access")),
               AnimatedBuilder(

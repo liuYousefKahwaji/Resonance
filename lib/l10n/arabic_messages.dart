@@ -1,5 +1,110 @@
 /// Arabic UI translations. Placeholders match the English message templates.
 const arabicMessages = <String, String>{
+  'Cancelled.': 'أُلغي الطلب.',
+  'Connect': 'اتصال',
+  'Send': 'إرسال',
+  "Discord Bot": "بوت ديسكورد",
+  "Send tracks to your Discord voice channel": "أرسل المقاطع إلى قناتك الصوتية في ديسكورد",
+  "Play in Discord": "التشغيل في ديسكورد",
+  "Run /pair in your Discord server, then enter the address and five-minute code.":
+      "شغّل ‎/pair‎ في خادم ديسكورد، ثم أدخل العنوان والرمز الصالح لخمس دقائق.",
+  "Bot address": "عنوان البوت",
+  "Pairing code": "رمز الاقتران",
+  "Voice channel: {0}": "القناة الصوتية: {0}",
+  "Server: {0}": "الخادم: {0}",
+  "Last Discord submission": "آخر إرسال إلى ديسكورد",
+  "Check status": "تحقق من الحالة",
+  "Retry disconnect": "أعد محاولة قطع الاتصال",
+  "Forget on this device": "احذف الاقتران من هذا الجهاز",
+  "Run /unpair in Discord to revoke the link on the server if you forget it here.":
+      "شغّل ‎/unpair‎ في ديسكورد لإلغاء الاقتران على الخادم إذا حذفته من هذا الجهاز.",
+  "Check status to see the latest queue result.": "تحقق من الحالة لمعرفة نتيجة آخر إرسال.",
+  "Use Play in Discord on the track to send it again.": "اختر التشغيل في ديسكورد من قائمة المقطع لإرساله مجددًا.",
+  "This stream cannot be sent as a link. Download a local copy, then send its audio.":
+      "لا يمكن إرسال هذا البث كرابط. نزّل نسخة محلية ثم أرسل ملفها الصوتي.",
+  "Send a new submission?": "هل تريد إرسال طلب جديد؟",
+  "The previous request may already be queued. Sending again can add a duplicate.":
+      "ربما أُضيف الطلب السابق إلى قائمة الانتظار. قد تؤدي إعادة الإرسال إلى إضافة المقطع مرتين.",
+  "Send anyway": "أرسل على أي حال",
+  "Send public link": "إرسال رابط عام",
+  "Upload MP3": "رفع ملف MP3",
+  "Audio is uploaded to the paired host. MP3s can include embedded tags and artwork.":
+      "سيُرفع الصوت إلى الخادم المقترن. قد يتضمن ملف MP3 بيانات المقطع وغلافه.",
+  "Include cuts and effects": "تضمين القصّ والتأثيرات",
+  "Preparing MP3…": "جارٍ تجهيز ملف MP3…",
+  "Sending {0} / {1} bytes…": "جارٍ إرسال {0} من {1} بايت…",
+  "Checking whether the bot received the track…": "جارٍ التحقق من استلام البوت للمقطع…",
+  "Cancel submission": "ألغِ الإرسال",
+  "Check again": "تحقق مجددًا",
+  "Retry same submission": "أعد محاولة الإرسال نفسه",
+  "Play again": "شغّل مجددًا",
+  "Queued in {0} · #{1}": "في قائمة انتظار {0} · رقم {1}",
+  "Preparing in {0}": "جارٍ التجهيز في {0}",
+  "Playing in {0}": "قيد التشغيل في {0}",
+  "Finished": "انتهى",
+  "Skipped or stopped": "تم التخطي أو الإيقاف",
+  "Wait {0} seconds before retrying.": "انتظر {0} ثانية قبل إعادة المحاولة.",
+  "Enter the HTTPS address from /pair without a path.": "أدخل عنوان HTTPS الذي حصلت عليه من ‎/pair‎ دون مسار.",
+  "Enter the 12-character code from /pair.": "أدخل الرمز المكوّن من 12 حرفًا من ‎/pair‎.",
+  "That pairing code is invalid, expired or already used. Run /pair again.":
+      "رمز الاقتران غير صالح أو انتهت صلاحيته أو استُخدم. شغّل ‎/pair‎ مجددًا.",
+  "Pairing could not be confirmed. Run /unpair to revoke any orphaned link, then run /pair for a new code.":
+      "تعذّر تأكيد الاقتران. شغّل ‎/unpair‎ لإلغاء أي اقتران سابق ثم ‎/pair‎ للحصول على رمز جديد.",
+  "The Discord link has changed. Reopen Play in Discord or pair again in Settings.":
+      "تغيّر اقتران ديسكورد. افتح التشغيل في ديسكورد مجددًا أو أعد الاقتران من الإعدادات.",
+  "Check that you and the bot are still members of this server.": "تأكد من أنك والبوت ما زلتما عضوين في هذا الخادم.",
+  "The bot needs permission to view, connect to and speak in this channel.":
+      "يحتاج البوت إلى إذن لرؤية القناة والاتصال بها والتحدث فيها.",
+  "The bot has no receipt for this request, or the receipt has expired.":
+      "لا يوجد لدى البوت سجل لهذا الطلب، أو انتهت صلاحية السجل.",
+  "Join a voice channel and check again.": "انضم إلى قناة صوتية ثم تحقق مجددًا.",
+  "Your voice channel changed. Check again and confirm the new destination.":
+      "تغيّرت قناتك الصوتية. تحقق مجددًا وأكّد الوجهة الجديدة.",
+  "The bot is already playing in another voice channel.": "يشغّل البوت الصوت في قناة أخرى حاليًا.",
+  "This voice channel is full. Free a spot or join another channel.":
+      "القناة الصوتية ممتلئة. أخلِ مكانًا أو انضم إلى قناة أخرى.",
+  "Join a regular server voice channel.": "انضم إلى قناة صوتية عادية في الخادم.",
+  "This request ID was used with a different submission. Check its status.":
+      "استُخدم معرّف الطلب لإرسال مختلف. تحقق من حالته.",
+  "The bot is still processing this submission.": "ما زال البوت يعالج هذا الطلب.",
+  "The bot rejected the request format. Check that the bot supports resobot.v1.":
+      "رفض البوت صيغة الطلب. تأكد من دعمه للبروتوكول resobot.v1.",
+  "Choose a supported public track link or a local audio file.":
+      "اختر رابطًا عامًا مدعومًا لمقطع أو ملفًا صوتيًا محليًا.",
+  "This submission exceeds the bot’s size limit. MP3 uploads can be up to 64 MiB.":
+      "يتجاوز الإرسال الحد المسموح به. يمكن رفع ملفات MP3 حتى 64 ميبيبايت.",
+  "The bot could not read this MP3. Try a different audio file.":
+      "تعذّر على البوت قراءة ملف MP3. جرّب ملفًا صوتيًا آخر.",
+  "Too many requests. Wait before trying again.": "طلبات كثيرة جدًا. انتظر قبل إعادة المحاولة.",
+  "The Discord queue is full. Wait before trying again.": "قائمة انتظار ديسكورد ممتلئة. انتظر قبل إعادة المحاولة.",
+  "The bot could not play this source. Try another track or send a local copy.":
+      "تعذّر على البوت تشغيل هذا المصدر. جرّب مقطعًا آخر أو أرسل نسخة محلية.",
+  "The bot lost access to the voice channel. Check the channel and try again.":
+      "فقد البوت الوصول إلى القناة الصوتية. تحقق منها ثم حاول مجددًا.",
+  "Discord playback failed. Try sending the track again.": "فشل التشغيل في ديسكورد. حاول إرسال المقطع مجددًا.",
+  "The bot restarted during playback. You can send the track again.":
+      "أُعيد تشغيل البوت أثناء التشغيل. يمكنك إرسال المقطع مجددًا.",
+  "Could not reach the Discord bot. Check your connection and the bot address.":
+      "تعذّر الوصول إلى بوت ديسكورد. تحقق من اتصالك وعنوان البوت.",
+  "The Discord bot is temporarily unavailable. Try again shortly.": "بوت ديسكورد غير متاح مؤقتًا. حاول بعد قليل.",
+  "The service returned an unexpected response. Check that it supports resobot.v1.":
+      "أرسلت الخدمة استجابة غير متوقعة. تأكد من دعمها للبروتوكول resobot.v1.",
+  "The bot may already have received this track. Check status before sending again.":
+      "ربما تلقّى البوت المقطع بالفعل. تحقق من الحالة قبل إعادة الإرسال.",
+  "A Discord operation is already in progress.": "توجد عملية ديسكورد جارية بالفعل.",
+  "Could not access the Discord link in secure storage.": "تعذّر الوصول إلى اقتران ديسكورد في التخزين الآمن.",
+  "Could not remove the saved Discord link. Try forgetting it again.":
+      "تعذّر حذف اقتران ديسكورد المحفوظ. حاول حذفه مجددًا.",
+  "Could not save the Discord link. Run /unpair to revoke it, then pair again.":
+      "تعذّر حفظ اقتران ديسكورد. شغّل ‎/unpair‎ لإلغائه ثم أعد الاقتران.",
+  "The local audio file is missing.": "الملف الصوتي المحلي مفقود.",
+  "Add this track to a playlist to unlock it before sending.":
+      "أضف هذا المقطع إلى قائمة تشغيل لإلغاء قفله قبل الإرسال.",
+  "Save or discard the Studio draft before sending.": "احفظ مسودة الاستوديو أو تجاهلها قبل الإرسال.",
+  "The audio file changed. Reopen Play in Discord and try again.":
+      "تغيّر الملف الصوتي. افتح التشغيل في ديسكورد مجددًا وحاول مرة أخرى.",
+  "Could not prepare this audio as an MP3.": "تعذّر تجهيز الصوت بصيغة MP3.",
+  "The Discord operation could not be completed.": "تعذّر إكمال عملية ديسكورد.",
   'Studio': 'الاستوديو',
   'Open in Studio': 'فتح في الاستوديو',
   'Download to edit': 'تنزيل للتعديل',
