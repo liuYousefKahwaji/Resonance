@@ -6,8 +6,8 @@ enum AudioDownloadQuality { best, economical }
 
 class DownloadPreferences {
   static const qualityKey = 'audio_download_quality';
-  static const bestSelector = 'bestaudio[has_drm!=true]/best[has_drm!=true]';
-  static const economicalSelector = 'bestaudio[abr<=96][has_drm!=true]/worstaudio[has_drm!=true]/$bestSelector';
+  static const bestSelector = 'bestaudio[has_drm!=?true]/best[has_drm!=?true]';
+  static const economicalSelector = 'bestaudio[abr<=96][has_drm!=?true]/worstaudio[has_drm!=?true]/$bestSelector';
 
   static Future<AudioDownloadQuality> quality() async =>
       (await SharedPreferences.getInstance()).getString(qualityKey) == AudioDownloadQuality.economical.name

@@ -322,7 +322,7 @@ class MediaDownloader {
     final requestedVideoId = TrackSourceRepository.videoIdFromUrlOrId(url);
     final singleVideo = requestedVideoId != null && Uri.tryParse(url)?.queryParameters.containsKey('list') != true;
 
-    final maxAttempts = request == null ? 3 : 1;
+    const maxAttempts = 2;
 
     int attempt = 0;
     var guest = true;
@@ -340,9 +340,12 @@ class MediaDownloader {
       } else if (attempt > 1) {
         onProgress(0.0, 'Connection dropped. Retrying ($attempt/$maxAttempts)...');
 
-        await Future.delayed(Duration(milliseconds: (attempt - 1) * 500));
+        final delay = Future<void>.delayed(const Duration(milliseconds: 500));
+        await (request?.follow(delay) ?? delay);
+        request?.check();
       }
 
+      var importedCount = 0;
       try {
         final arguments = <String>[
           if (refreshFromStart || economical) '--no-continue',
@@ -518,7 +521,6 @@ class MediaDownloader {
         // ── Process filepath lines sequentially, fully awaited ──
 
         final processedPaths = <String>{};
-        var importedCount = 0;
         var completedRequestedVideo = false;
 
         Future<void> importPath(String path, {String? youtubeVideoId}) async {
@@ -619,7 +621,13 @@ class MediaDownloader {
         final exitCode = await exitCodeFuture;
 
         if (exitCode != 0 && !(singleVideo && completedRequestedVideo)) {
-          if (cachedInfo != null && importedCount == 0) {
+          final failure = _runner.failureForDiagnostics(
+            outputLines.isEmpty ? 'yt-dlp exited with code $exitCode' : outputLines.join('\n'),
+            authenticated: started.authenticated,
+            sourceUrl: url,
+            reportFailure: false,
+          );
+          if (cachedInfo != null && importedCount == 0 && failure.kind != YoutubeFailureKind.rateLimited) {
             cachedInfo = null;
             refreshFromStart = true;
             _runner.forgetAudioInfo(url);
@@ -627,12 +635,6 @@ class MediaDownloader {
             attempt--;
             continue;
           }
-          final failure = _runner.failureForDiagnostics(
-            outputLines.isEmpty ? 'yt-dlp exited with code $exitCode' : outputLines.join('\n'),
-            authenticated: started.authenticated,
-            sourceUrl: url,
-            reportFailure: false,
-          );
           // Public songs avoid the browser-cookie import and authenticated
           // player requests. Restricted/format failures still get the user's
           // connected account, without a network-retry backoff first.
@@ -674,7 +676,9 @@ class MediaDownloader {
       } catch (e) {
         request?.check();
         if (e is YoutubeRequestCancelled) rethrow;
-        if (cachedInfo != null) {
+        if (cachedInfo != null &&
+            importedCount == 0 &&
+            (e is! YoutubeFailure || e.kind != YoutubeFailureKind.rateLimited)) {
           cachedInfo = null;
           refreshFromStart = true;
           _runner.forgetAudioInfo(url);
@@ -684,7 +688,11 @@ class MediaDownloader {
         }
         debugPrint('Download failure on attempt $attempt: $e');
 
-        if (e is YoutubeFailure && e.kind != YoutubeFailureKind.network) attempt = maxAttempts;
+        if (importedCount > 0 || e is! YoutubeFailure || e.kind != YoutubeFailureKind.network) {
+          attempt = maxAttempts;
+        } else {
+          refreshFromStart = true;
+        }
 
         if (attempt >= maxAttempts) {
           try {

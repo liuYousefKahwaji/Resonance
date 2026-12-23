@@ -1,7 +1,7 @@
 name: resonance
 description: "A local music player with youtube support"
 publish_to: 'none'
-version: 5.1.0+37
+version: 5.1.1+38
 
 environment:
   sdk: ^3.9.2

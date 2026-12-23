@@ -156,7 +156,7 @@ It never creates a release or enables publishing. Read/review it before running.
 4. Update `pubspec.yaml` and write `release/vVERSION/patchnotes.md` for each
    release. Pushes with no version increase do not publish another release.
 
-CI uses the tested Flutter 3.44.2 revision, Java 17/Python 3.10 for Android,
+CI uses the tested Flutter 3.44.2 revision, Java 17/Python 3.12 for Android,
 Windows 2022/VS2022 for Windows, and pinned action revisions. Android releases
 fail if the exact keystore is missing. The prepare job independently verifies
 APK signing/package/version, reconstructs every retained patch with the same

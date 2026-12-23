@@ -86,6 +86,8 @@ class YoutubeFailureClassifier {
       'rate limit',
       'request limit',
       'http error 429',
+      'http 429',
+      'response code: 429',
       "this content isn't available, try again later",
       'this content isn’t available, try again later',
     ])) {
@@ -122,6 +124,14 @@ class YoutubeFailureClassifier {
         sourceUrl,
       );
     }
+    if (_containsAny(lower, const ['error_code_parsing_', 'error_code_decoding_', 'error_code_decoder_'])) {
+      return _failure(
+        YoutubeFailureKind.unsupported,
+        'The audio player could not read the stream. Open Details for the playback error.',
+        technical,
+        sourceUrl,
+      );
+    }
     if (_containsAny(lower, const [
       'timed out',
       'timeout',
@@ -131,6 +141,19 @@ class YoutubeFailureClassifier {
       'connection refused',
       'http error 403',
       '403 forbidden',
+      'http 401',
+      'http 403',
+      'http 404',
+      'http 410',
+      'http 502',
+      'http 503',
+      'http 504',
+      'http error 502',
+      'http error 503',
+      'http error 504',
+      'error_code_io_network_connection',
+      'unknownhostexception',
+      'unexpected eof',
     ])) {
       return _failure(
         YoutubeFailureKind.network,
@@ -157,9 +180,10 @@ class YoutubeFailureClassifier {
       r'$1<redacted>',
     );
     value = value.replaceAll(
-      RegExp(r'((?:set-)?cookie|authorization)\s*[:=]\s*[^\s,;]+', caseSensitive: false),
-      r'$1: <redacted>',
+      RegExp(r'''\b(?:set-cookie|cookie|authorization)["']?\s*[:=][^\r\n]*''', caseSensitive: false),
+      '<credentials>',
     );
+    value = value.replaceAll(RegExp(r'https?://\S+', caseSensitive: false), '<media URL>');
     value = value.replaceAll(RegExp(r'[\r\n\t ]+'), ' ').trim();
     if (value.length > 4096) value = '${value.substring(0, 4093)}...';
     return value;

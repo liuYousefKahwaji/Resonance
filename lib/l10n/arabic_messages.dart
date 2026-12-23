@@ -1,5 +1,7 @@
 /// Arabic UI translations. Placeholders match the English message templates.
 const arabicMessages = <String, String>{
+  'The audio player could not read the stream. Open Details for the playback error.':
+      'تعذّر على مشغّل الصوت قراءة البث. افتح التفاصيل للاطّلاع على خطأ التشغيل.',
   'Cancelled.': 'أُلغي الطلب.',
   'Connect': 'اتصال',
   'Send': 'إرسال',
@@ -196,6 +198,8 @@ const arabicMessages = <String, String>{
   'Register audio and .reso files for Open with. Register again after moving Resonance.':
       'إظهار ريزونانس ضمن خيارات فتح ملفات الصوت وملفات ‎.reso‎. أعد التسجيل عند نقل التطبيق.',
   'Add to playlist': 'إضافة إلى قائمة تشغيل',
+  'Added {0} tracks to “{1}”.': 'تمت إضافة {0} مقطعًا إلى «{1}».',
+  'Added 1 track to “{0}”.': 'تمت إضافة مقطع واحد إلى «{0}».',
   'Added to playlist': 'تمت الإضافة إلى قائمة التشغيل',
   'A copy will be saved in Resonance.': 'سيتم حفظ نسخة في ريزونانس.',
   'Search or name a new playlist': 'ابحث أو اكتب اسم قائمة جديدة',

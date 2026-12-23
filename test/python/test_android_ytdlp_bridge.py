@@ -89,10 +89,21 @@ class AndroidYtdlpBridgeTests(unittest.TestCase):
         self.assertEqual(sink.events[-1], 'done')
         self.assertTrue(any(event.startswith('track-json:') for event in sink.events))
 
+    def test_extracts_transport_even_for_a_manifest_without_file_suffix(self):
+        info = {"title": "Fixture", "requested_downloads": [
+            {"url": "https://media.test/manifest/path", "protocol": "m3u8_native",
+             "http_headers": {"User-Agent": "Fixture"}}]}
+        payload = bridge._stream_payload(info, FakeYoutubeDL({}))
+        self.assertEqual(payload["protocol"], "m3u8_native")
+        self.assertEqual(payload["headers"], {"User-Agent": "Fixture"})
+
     def test_audio_cache_rejects_expired_or_different_identity(self):
         url = 'https://www.youtube.com/watch?v=abcdefghijk'
         bridge._remember_audio_info(url, None,
             {'id': 'abcdefghijk', 'vcodec': 'none', 'url': 'https://audio.test/file?expire=1'}, {'headers': {}})
+        self.assertIsNone(bridge._take_audio_info(url, None))
+        bridge._remember_audio_info(url, None,
+            {'id': 'abcdefghijk', 'vcodec': 'none', 'url': 'https://audio.test/expire/1/file'}, {'headers': {}})
         self.assertIsNone(bridge._take_audio_info(url, None))
         bridge._remember_audio_info(url, None,
             {'id': 'wrongvideo1', 'vcodec': 'none', 'url': 'https://audio.test/file'}, {'headers': {}})
@@ -516,7 +527,9 @@ class AndroidYtdlpBridgeTests(unittest.TestCase):
         bridge.get_stream_data("https://youtu.be/jNQXAC9IVRw")
 
         self.assertEqual(len(FakeYoutubeDL.calls), 1)
-        self.assertIn("/bestaudio/best", FakeYoutubeDL.calls[0]["format"])
+        formats = FakeYoutubeDL.calls[0]["format"].split("/")
+        self.assertIn("protocol=https", formats[0])
+        self.assertTrue(all("[has_drm!=?true]" in item for item in formats))
 
     def test_playable_music_home_skips_optional_network_enrichment(self):
         class FakeMusic:
@@ -720,7 +733,7 @@ class AndroidYtdlpBridgeTests(unittest.TestCase):
         self.assertEqual(sink.events[-1], "done")
         self.assertEqual(
             FakeYoutubeDL.calls[0]["format"],
-            "bestaudio[has_drm!=true]/best[has_drm!=true]",
+            "bestaudio[has_drm!=?true]/best[has_drm!=?true]",
         )
         self.assertNotIn("postprocessors", FakeYoutubeDL.calls[0])
         self.assertNotIn("cookiefile", FakeYoutubeDL.calls[0])
@@ -796,9 +809,13 @@ class AndroidYtdlpBridgeTests(unittest.TestCase):
                 raise TimeoutError("The request timed out")
             return {"id": "aaaaaaaaaaa"}
         FakeYoutubeDL.responder = respond
+        class Flag:
+            def get(self):
+                return False
         with patch("time.sleep"):
-            bridge.download("https://youtu.be/aaaaaaaaaaa", "/unused", sink)
+            bridge.download("https://youtu.be/aaaaaaaaaaa", "/unused", sink, cancelled=Flag())
         self.assertEqual(calls, [True, True])
+        self.assertFalse(FakeYoutubeDL.calls[-1]["continuedl"])
         self.assertEqual(sink.events[-1], "done")
 
     def test_download_does_not_retry_network_failure_after_a_complete_track(self):
@@ -812,6 +829,18 @@ class AndroidYtdlpBridgeTests(unittest.TestCase):
         self.assertEqual(len(FakeYoutubeDL.calls), 1)
         sleep.assert_not_called()
         self.assertTrue(any(event.startswith("track-json:") for event in sink.events))
+
+    def test_cached_download_respects_rate_limit_without_fresh_extraction(self):
+        url = "https://www.youtube.com/watch?v=abcdefghijk"
+        info = {"id": "abcdefghijk", "vcodec": "none", "url": "https://audio.test/file"}
+        bridge._remember_audio_info(url, None, info, {"headers": {}})
+        sink = EventSink()
+        with patch.object(FakeYoutubeDL, "process_ie_result", create=True,
+                          side_effect=RuntimeError("HTTP Error 429")), \
+                patch.object(FakeYoutubeDL, "extract_info", side_effect=AssertionError("No fresh extraction")):
+            bridge.download(url, "/tmp", sink)
+        self.assertTrue(sink.events[-1].startswith("error:HTTP Error 429"))
+        self.assertEqual(len(FakeYoutubeDL.calls), 1)
 
     def test_download_does_not_retry_rate_limits(self):
         sink = EventSink()

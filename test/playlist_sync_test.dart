@@ -48,7 +48,11 @@ class _Auth extends GoogleDriveAuth {
 class _EmptyImportFiles extends FileService {
   int imports = 0;
   @override
-  Future<({int number, String displayName})> createImportedPlaylist(String name, List<String> tracks) async {
+  Future<({int number, String displayName})> createImportedPlaylist(
+    String name,
+    List<String> tracks, {
+    bool activate = true,
+  }) async {
     expect(tracks, isEmpty);
     imports++;
     return (number: 99, displayName: name);

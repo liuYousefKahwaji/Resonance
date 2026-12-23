@@ -4,6 +4,7 @@
 def androidPlayer = rootProject.project(':just_audio')
 def patchScript = rootProject.file('just_audio_effects/patch.gradle')
 def processor = rootProject.file('just_audio_effects/ResonanceSoundProcessor.java')
+def playbackError = rootProject.file('just_audio_effects/ResonancePlaybackError.java')
 
 androidPlayer.pluginManager.withPlugin('com.android.library') {
     def javaSources = androidPlayer.layout.projectDirectory.dir('src/main/java')
@@ -12,12 +13,14 @@ androidPlayer.pluginManager.withPlugin('com.android.library') {
         inputs.dir(javaSources)
         inputs.file(patchScript)
         inputs.file(processor)
+        inputs.file(playbackError)
         outputs.dir(output)
         doLast {
             def destination = output.get().asFile
             androidPlayer.sync {
                 from(javaSources)
                 from(processor) { into('com/ryanheise/just_audio') }
+                from(playbackError) { into('com/ryanheise/just_audio') }
                 into(destination)
             }
 
@@ -55,6 +58,32 @@ androidPlayer.pluginManager.withPlugin('com.android.library') {
         }
         return true;
     }'''],
+                ['''        if (error instanceof ExoPlaybackException) {
+            final ExoPlaybackException exoError = (ExoPlaybackException)error;
+            switch (exoError.type) {
+            case ExoPlaybackException.TYPE_SOURCE:
+                Log.e(TAG, "TYPE_SOURCE: " + exoError.getSourceException().getMessage());
+                break;
+
+            case ExoPlaybackException.TYPE_RENDERER:
+                Log.e(TAG, "TYPE_RENDERER: " + exoError.getRendererException().getMessage());
+                break;
+
+            case ExoPlaybackException.TYPE_UNEXPECTED:
+                Log.e(TAG, "TYPE_UNEXPECTED: " + exoError.getUnexpectedException().getMessage());
+                break;
+
+            default:
+                Log.e(TAG, "default ExoPlaybackException: " + exoError.getUnexpectedException().getMessage());
+            }
+            // TODO: send both errorCode and type
+            sendError(String.valueOf(exoError.type), exoError.getMessage(), mapOf("index", currentIndex));
+        } else {
+            Log.e(TAG, "default PlaybackException: " + error.getMessage());
+            sendError(String.valueOf(error.errorCode), error.getMessage(), mapOf("index", currentIndex));
+        }''', '''        String diagnostic = ResonancePlaybackError.describe(error);
+        Log.e(TAG, diagnostic);
+        sendError(String.valueOf(error.errorCode), diagnostic, mapOf("index", currentIndex));'''],
                 ['new ExoPlayer.Builder(context);', '''new ExoPlayer.Builder(context,
                     ResonanceSoundProcessor.renderers(context, resonanceEffect));'''],
             ])

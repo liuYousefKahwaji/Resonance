@@ -148,10 +148,14 @@ class FileService {
 
   /// Creates an imported playlist through the same numbered-file and separate
   /// display-name flow used by the rest of Resonance.
-  Future<({int number, String displayName})> createImportedPlaylist(String requestedName, List<String> tracks) async {
+  Future<({int number, String displayName})> createImportedPlaylist(
+    String requestedName,
+    List<String> tracks, {
+    bool activate = true,
+  }) async {
     final names = await getPlaylistNames();
     final displayName = _availablePlaylistName(requestedName, names.values.toSet());
-    final number = await createNextPlaylist();
+    final number = await createNextPlaylist(activate: activate);
     await renamePlaylist(number, displayName);
     await replacePlaylistTracks(number, tracks, kind: PlaylistMutationKind.replaced);
     return (number: number, displayName: displayName);

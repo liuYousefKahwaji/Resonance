@@ -334,6 +334,7 @@ class MainActivity : AudioServiceFragmentActivity() {
                                 headerObject.keys().forEach { key -> headers[key] = headerObject.optString(key) }
                                 val streamData = mapOf(
                                     "url" to payload.getString("url"),
+                                    "protocol" to payload.optString("protocol"),
                                     "headers" to headers,
                                     "title" to payload.optString("title"),
                                     "artist" to payload.optString("artist"),

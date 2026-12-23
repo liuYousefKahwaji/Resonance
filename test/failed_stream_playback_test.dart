@@ -73,6 +73,29 @@ void main() {
     expect(player.state.playing, isTrue);
   }, skip: !Platform.isWindows);
 
+  test('a transient extraction failure resolves again for the same selected track', () async {
+    SharedPreferences.setMockInitialValues({});
+    final player = _RetainingPlayer();
+    var calls = 0;
+    final handler = PlayerHandler(
+      windowsPlayer: player,
+      streamResolver: (_) async {
+        if (++calls == 1) {
+          throw const YoutubeFailure(kind: YoutubeFailureKind.network, userMessage: 'Connection reset');
+        }
+        return ResolvedYoutubeStream(uri: Uri.parse('https://audio.test/recovered'), accessRevision: 0);
+      },
+    );
+    addTearDown(handler.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await handler.playStandaloneStream(url: previousUrl, title: 'Recovery', artist: 'Artist', relatedQueue: false);
+    expect(calls, 2);
+    expect(handler.mediaItem.value?.id, previousUrl);
+    expect(handler.playbackFailureNotifier.value, isNull);
+    expect(player.opened, ['https://audio.test/recovered']);
+    expect(player.state.playing, isTrue);
+  }, skip: !Platform.isWindows);
+
   test('Shuffle wraps into a complete new cycle; Random refreshes only on track actions', () async {
     SharedPreferences.setMockInitialValues({});
     final files = FileService();

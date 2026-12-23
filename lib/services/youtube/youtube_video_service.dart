@@ -12,7 +12,7 @@ class YoutubeVideoService {
   const YoutubeVideoService();
   static const _android = MethodChannel('resonance/android_youtube');
   static const format =
-      'bestvideo[height<=720][has_drm!=true]+bestaudio[has_drm!=true]/best[height<=720][has_drm!=true]';
+      'bestvideo[height<=720][has_drm!=?true]+bestaudio[has_drm!=?true]/best[height<=720][has_drm!=?true]';
   static final _versions = <String, ({DateTime at, YoutubeMediaVersions value})>{};
   static final _streams = <String, ({DateTime at, ResolvedYoutubeVideo value})>{};
   static int _requestId = -1000000;

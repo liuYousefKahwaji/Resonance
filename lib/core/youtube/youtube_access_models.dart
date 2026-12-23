@@ -108,6 +108,7 @@ class ResolvedYoutubeStream {
     this.title,
     this.artist,
     this.thumbnailUrl,
+    this.protocol,
   });
 
   final Uri uri;
@@ -116,4 +117,18 @@ class ResolvedYoutubeStream {
   final String? title;
   final String? artist;
   final String? thumbnailUrl;
+  final String? protocol;
+}
+
+/// Signed media URLs can advertise expiry in their query or in manifest path
+/// segments. Check both, and never reuse a URL with an unreadable expiry.
+bool youtubeMediaUrlIsFresh(Uri uri, DateTime now, {required Duration margin}) {
+  final segments = uri.pathSegments;
+  final expiryValues = [
+    ...?uri.queryParametersAll['expire'],
+    for (var i = 0; i < segments.length; i++)
+      if (segments[i] == 'expire') i + 1 < segments.length ? segments[i + 1] : '',
+  ];
+  final cutoff = now.add(margin).millisecondsSinceEpoch ~/ 1000;
+  return expiryValues.every((value) => (int.tryParse(value) ?? -1) > cutoff);
 }

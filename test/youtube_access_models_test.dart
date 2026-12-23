@@ -75,6 +75,24 @@ Use --cookies-from-browser or --cookies for the authentication.''';
       expect(YoutubeFailureClassifier.classify('Only images are available').kind, YoutubeFailureKind.unsupported);
     });
 
+    test('keeps a native HTTP status and strips the signed media location', () {
+      final failure = YoutubeFailureClassifier.classify(
+        'ERROR_CODE_IO_BAD_HTTP_STATUS · InvalidResponseCodeException: HTTP 403 '
+        'https://cdn.example/expire/123/file?signature=private',
+      );
+      expect(failure.kind, YoutubeFailureKind.network);
+      expect(failure.technicalSummary, contains('HTTP 403'));
+      expect(failure.technicalSummary, isNot(contains('private')));
+      expect(
+        YoutubeFailureClassifier.classify('ERROR_CODE_IO_BAD_HTTP_STATUS · HTTP 429').kind,
+        YoutubeFailureKind.rateLimited,
+      );
+      expect(
+        YoutubeFailureClassifier.classify('ERROR_CODE_PARSING_CONTAINER_MALFORMED · Invalid Ogg header').kind,
+        YoutubeFailureKind.unsupported,
+      );
+    });
+
     test('sanitizes diagnostics and caps their size', () {
       final sanitized = YoutubeFailureClassifier.sanitize(
         '\u001b[31mfailed C:\\Users\\someone\\AppData\\cookies.txt --cookies C:\\private\\cookies.txt\u001b[0m ${'x' * 5000}',
@@ -82,6 +100,9 @@ Use --cookies-from-browser or --cookies for the authentication.''';
       expect(sanitized, isNot(contains('someone')));
       expect(sanitized, isNot(contains(r'C:\private\cookies.txt')));
       expect(sanitized.length, lessThanOrEqualTo(4096));
+      final headers = YoutubeFailureClassifier.sanitize('Authorization: Bearer private-token\nCookie: a=one; b=two');
+      expect(headers, isNot(contains('private-token')));
+      expect(headers, isNot(contains('b=two')));
       expect(
         YoutubeFailureClassifier.sanitize('/data/user/0/com.example.resonance/no_backup/cookies-123.txt failed'),
         isNot(contains('cookies-123')),

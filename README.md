@@ -217,7 +217,7 @@ The first build also downloads native video libraries and other platform depende
 
 The Android release configuration uses the debug signing key for local builds unless the existing release-keystore environment variables are supplied. Official releases preserve the existing signing key through CI; a differently signed local APK cannot replace an official installation in place.
 
-Android packages pinned Python/yt-dlp dependencies through Chaquopy and includes its required QuickJS runtime. Windows release builds copy yt-dlp, FFmpeg, Deno, and the packaged YouTube Music helper into `bin/`. Do not distribute only `resonance.exe`.
+Android packages Python 3.12 and pinned yt-dlp dependencies through Chaquopy and includes its required QuickJS runtime. Windows release builds copy yt-dlp, FFmpeg, Deno, and the packaged YouTube Music helper into `bin/`. Do not distribute only `resonance.exe`.
 
 ## Project structure
 

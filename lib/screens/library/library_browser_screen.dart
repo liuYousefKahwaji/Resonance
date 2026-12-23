@@ -3,6 +3,7 @@ import 'package:resonance/widgets/common/resonance_dialog.dart';
 import 'dart:async';
 import 'package:resonance/widgets/common/track_link_menu.dart';
 import 'package:resonance/widgets/common/play_next_button.dart';
+import 'package:resonance/widgets/library/playlist_destination_picker.dart';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -333,6 +334,7 @@ class LibraryTracksScreen extends StatefulWidget {
 
 class _LibraryTracksScreenState extends State<LibraryTracksScreen> {
   int playGeneration = 0;
+  bool _addingToPlaylist = false;
   SmartPlaylist? get rules => widget.smart?.playlists.where((item) => item.id == widget.smartId).firstOrNull;
   List<LibraryTrack> get tracks =>
       rules?.evaluate(widget.catalog.tracks, ListeningStatistics.instance.aggregate()) ??
@@ -372,6 +374,77 @@ class _LibraryTracksScreenState extends State<LibraryTracksScreen> {
     } catch (error) {
       if (mounted && generation == playGeneration) showLibraryError(context, error);
     }
+  }
+
+  Future<void> _addToPlaylist(List<LibraryTrack> selection) async {
+    if (_addingToPlaylist || selection.isEmpty) return;
+    setState(() => _addingToPlaylist = true);
+    final files = widget.catalog.files;
+    try {
+      final paths = selection.map((track) => track.path).toList();
+      final names = await files.getPlaylistNames()
+        ..remove(FileService.favoritesPlaylistNumber);
+      final artworkTracks = {for (final number in names.keys) number: await files.readPlaylistPreview(number)};
+      if (!mounted) return;
+      final destination = await showPlaylistDestinationPicker(context, names: names, artworkTracks: artworkTracks);
+      if (destination == null || !mounted) return;
+
+      final number = destination.number;
+      if (number == null) {
+        final created = await files.createImportedPlaylist(destination.newName!, paths, activate: false);
+        if (mounted) _showAdded(paths.length, created.displayName);
+        return;
+      }
+
+      final before = await files.readPlaylistTracks(number);
+      final merged = [...before];
+      for (final path in paths) {
+        if (files.findTrackIndex(merged, path) < 0) merged.add(path);
+      }
+      final added = merged.length - before.length;
+      if (added == 0) {
+        if (mounted) _showAdded(0, names[number]!);
+        return;
+      }
+
+      final undo = await files.editPlaylistsWithUndo({number: merged}, expected: {number: before});
+      if (mounted) _showAdded(added, names[number]!, undo: undo);
+    } catch (error) {
+      if (mounted) showLibraryError(context, error);
+    } finally {
+      if (mounted) setState(() => _addingToPlaylist = false);
+    }
+  }
+
+  void _showAdded(int added, String name, {PlaylistUndo? undo}) {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(switch (added) {
+          0 => context.tr('Already in playlist'),
+          1 => context.tr('Added 1 track to “{0}”.', [name]),
+          _ => context.tr('Added {0} tracks to “{1}”.', [added, name]),
+        }),
+        action: undo == null
+            ? null
+            : SnackBarAction(
+                label: context.tr('Undo'),
+                onPressed: () async {
+                  try {
+                    final restored = await undo.undo();
+                    if (mounted && !restored) {
+                      messenger.showSnackBar(
+                        SnackBar(content: Text(context.tr('Cannot undo because the playlist changed.'))),
+                      );
+                    }
+                  } catch (error) {
+                    if (mounted) showLibraryError(context, error);
+                  }
+                },
+              ),
+      ),
+    );
   }
 
   Future<void> _snapshot() async {
@@ -436,6 +509,12 @@ class _LibraryTracksScreenState extends State<LibraryTracksScreen> {
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),
+                  if (widget.albumKey != null)
+                    IconButton(
+                      tooltip: context.tr('Add to playlist'),
+                      onPressed: list.isEmpty || _addingToPlaylist ? null : () => _addToPlaylist(list),
+                      icon: const Icon(Icons.playlist_add_rounded),
+                    ),
                   IconButton(
                     tooltip: context.tr('Play'),
                     onPressed: list.isEmpty ? null : () => _play(list, 0),
@@ -494,6 +573,9 @@ class _LibraryTracksScreenState extends State<LibraryTracksScreen> {
                         TrackLinkMenu(
                           trackId: track.path,
                           onExtraSelected: (action) async {
+                            if (action == 'add-to-playlist') {
+                              await _addToPlaylist([track]);
+                            }
                             if (action == 'trim') {
                               await showPlaybackRangeDialog(
                                 context,
@@ -511,6 +593,12 @@ class _LibraryTracksScreenState extends State<LibraryTracksScreen> {
                             }
                           },
                           extraEntries: [
+                            if (widget.albumKey != null)
+                              PopupMenuItem(
+                                value: 'add-to-playlist',
+                                enabled: !_addingToPlaylist,
+                                child: Text(context.tr('Add to playlist')),
+                              ),
                             if (!track.path.startsWith('http'))
                               PopupMenuItem(value: 'trim', child: Text(context.tr('Trim playback'))),
                             PopupMenuItem(

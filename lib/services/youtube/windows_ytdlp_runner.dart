@@ -60,7 +60,12 @@ class WindowsYtdlpRunner {
       final info = jsonDecode(raw) as Map<String, dynamic>;
       final id = Uri.tryParse(sourceUrl)?.queryParameters['v'];
       final media = Uri.tryParse(info['url']?.toString() ?? '');
-      if (id == null || info['id'] != id || media == null || !media.isScheme('https') || info['vcodec'] != 'none') {
+      if (id == null ||
+          info['id'] != id ||
+          media == null ||
+          !media.isScheme('https') ||
+          info['vcodec'] != 'none' ||
+          (info['protocol'] != null && !{'https', 'http'}.contains(info['protocol']))) {
         return;
       }
       _audioInfo[sourceUrl] = (at: DateTime.now(), json: raw, scope: _accessScope, media: media);
@@ -73,10 +78,10 @@ class WindowsYtdlpRunner {
   String? audioInfoFor(String sourceUrl) {
     final info = _audioInfo[sourceUrl];
     if (info == null) return null;
-    final expiry = int.tryParse(info.media.queryParameters['expire'] ?? '');
+    final now = DateTime.now();
     if (info.scope != _accessScope ||
-        DateTime.now().difference(info.at) > const Duration(minutes: 5) ||
-        (expiry != null && expiry < DateTime.now().millisecondsSinceEpoch ~/ 1000 + 90)) {
+        now.difference(info.at) > const Duration(minutes: 5) ||
+        !youtubeMediaUrlIsFresh(info.media, now, margin: const Duration(seconds: 90))) {
       _audioInfo.remove(sourceUrl);
       return null;
     }

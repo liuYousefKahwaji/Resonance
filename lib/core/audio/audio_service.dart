@@ -94,10 +94,18 @@ class PlaybackRangePreviewState {
 
 bool resolvedStreamCacheIsFresh(ResolvedYoutubeStream stream, DateTime resolvedAt, DateTime now, Duration maxAge) {
   if (now.difference(resolvedAt) >= maxAge) return false;
-  final expirySeconds = int.tryParse(stream.uri.queryParameters['expire'] ?? '');
-  if (expirySeconds == null) return true;
-  final expiry = DateTime.fromMillisecondsSinceEpoch(expirySeconds * 1000);
-  return now.isBefore(expiry.subtract(const Duration(minutes: 1)));
+  return youtubeMediaUrlIsFresh(stream.uri, now, margin: const Duration(minutes: 1));
+}
+
+@visibleForTesting
+AudioSource buildResolvedStreamAudioSource(ResolvedYoutubeStream stream) {
+  final headers = stream.headers.isEmpty ? null : stream.headers;
+  if (stream.protocol?.startsWith('m3u8') == true) {
+    // Some manifest URLs have no .m3u8 suffix. Give ExoPlayer the extracted
+    // protocol explicitly so it does not try to decode the manifest as audio.
+    return HlsAudioSource(stream.uri, headers: headers);
+  }
+  return AudioSource.uri(stream.uri, headers: headers);
 }
 
 /// A safe, platform-neutral description of an output route exposed by the
@@ -704,7 +712,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
           // Keep the new stream paused until its position and focus are ready.
           await _player.pause();
           if (!valid()) return;
-          await _player.setAudioSource(AudioSource.uri(resolved.uri, headers: resolved.headers));
+          await _player.setAudioSource(buildResolvedStreamAudioSource(resolved));
           if (!valid()) return;
           final duration = _player.duration;
           await _player.seek(duration != null && position >= duration ? Duration.zero : position);
@@ -1287,7 +1295,9 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       },
       onError: (Object error, StackTrace stackTrace) {
         if (!identical(player, _player) || _activeTrackLoadGeneration != null) return;
-        debugPrint('[PlayerHandler] Android playback backend reported: $error\n$stackTrace');
+        debugPrint(
+          '[PlayerHandler] Android playback backend reported: ${YoutubeFailureClassifier.sanitize(error.toString())}',
+        );
         _armPlaybackHealthCheck(_loadGeneration, grace: const Duration(milliseconds: 1200), reason: error);
       },
     );
@@ -1444,7 +1454,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
         '--no-playlist',
         '--skip-download',
         '--format',
-        'bestaudio[has_drm!=true]/best[has_drm!=true]',
+        'bestaudio[has_drm!=?true]/best[has_drm!=?true]',
         url,
       ];
       final runner = WindowsYtdlpRunner.instance;
@@ -1519,6 +1529,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
         resolved = ResolvedYoutubeStream(
           uri: Uri.parse(streamUrl),
           headers: Map.unmodifiable(headers),
+          protocol: data['protocol']?.toString(),
           accessRevision: accessRevision,
           title: data['title']?.toString(),
           artist: data['artist']?.toString(),
@@ -1617,7 +1628,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
       final resolved = _videoAudioGeneration == _loadGeneration && mediaItem.value?.id == filePath
           ? _videoAudioOverride ?? await _resolveStream(filePath)
           : await _resolveStream(filePath);
-      return AudioSource.uri(resolved.uri, headers: resolved.headers);
+      return buildResolvedStreamAudioSource(resolved);
     } else {
       final bounds = range ?? await playbackRangeFor(filePath);
       final source = AudioSource.uri(Uri.file(filePath));
@@ -2287,7 +2298,12 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     );
   }
 
-  Future<void> _handlePlaybackFailure(int generation, Object reason, {bool allowStreamRecovery = false}) async {
+  Future<void> _handlePlaybackFailure(
+    int generation,
+    Object reason, {
+    bool allowStreamRecovery = false,
+    Duration? streamPosition,
+  }) async {
     final recoveringStream = _currentTrackIsStream && allowStreamRecovery;
     if (_loadGeneration != generation ||
         _activeSeekGeneration != null ||
@@ -2301,14 +2317,19 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
     _handledFailureGeneration = generation;
     _lastTrackLoadFailure = reason;
     _playbackHealthWatchdog.cancel();
-    debugPrint('[PlayerHandler] Playback failed for "${current.id}" (generation $generation): $reason');
+    debugPrint(
+      '[PlayerHandler] Playback failed (generation $generation): ${YoutubeFailureClassifier.sanitize(reason.toString())}',
+    );
 
-    if (_retryLoadGeneration != generation) {
+    final streamFailure = recoveringStream ? YoutubeFailureClassifier.classify(reason).kind : null;
+    final shouldRetry =
+        streamFailure == null ||
+        streamFailure == YoutubeFailureKind.network ||
+        (streamFailure == YoutubeFailureKind.unknown && reason is! YoutubeFailure);
+    if (shouldRetry && _retryLoadGeneration != generation) {
       if (recoveringStream) {
         _streamUrlCache.remove(current.id);
-        if (_youtubeAccessService?.isConfigured == true) {
-          _forceAuthenticatedStreamIds.add(current.id);
-        }
+        if (Platform.isWindows) WindowsYtdlpRunner.instance.forgetAudioInfo(current.id);
       }
       _retryLoadGeneration = _loadGeneration + 1;
       await loadTrack(
@@ -2321,7 +2342,7 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
         standalonePlaylistIndex: _standalonePlaylistIndex,
         preserveFailureHistory: true,
         preserveQueueAnchor: true,
-        initialPosition: recoveringStream ? _currentPosition : null,
+        initialPosition: recoveringStream ? streamPosition ?? _currentPosition : null,
       );
       return;
     }
@@ -4788,7 +4809,12 @@ class PlayerHandler extends BaseAudioHandler with QueueHandler, SeekHandler, Wid
         _playbackUnavailable = true;
         playbackState.add(playbackState.value.copyWith(processingState: AudioProcessingState.idle, playing: false));
         _updatePlaybackState();
-        await _handlePlaybackFailure(myGen, e, allowStreamRecovery: isStream && e is! YoutubeFailure);
+        await _handlePlaybackFailure(
+          myGen,
+          e,
+          allowStreamRecovery: isStream && (e is! YoutubeFailure || e.kind == YoutubeFailureKind.network),
+          streamPosition: initialPosition ?? Duration.zero,
+        );
         if (_loadGeneration == myGen) await _markPlaybackUnavailable(myGen, initialPosition);
       }
     }

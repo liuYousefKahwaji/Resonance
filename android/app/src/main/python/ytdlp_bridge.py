@@ -55,7 +55,10 @@ def _audio_scope(url, cookie_file):
 def _remember_audio_info(url, cookie_file, info, payload):
     from urllib.parse import urlparse, parse_qs
     expected = parse_qs(urlparse(url).query).get('v', [None])[0]
-    if not expected or info.get('id') != expected or info.get('vcodec') != 'none' or info.get('is_live'):
+    # Keep only single progressive audio for download reuse. A fragment
+    # playlist has its own leases, which can expire independently of its URL.
+    if (not expected or info.get('id') != expected or info.get('vcodec') != 'none'
+            or info.get('is_live') or info.get('protocol') not in (None, 'http', 'https')):
         return
     value = copy.deepcopy(info)
     value['http_headers'] = dict(payload['headers'])
@@ -73,13 +76,16 @@ def _take_audio_info(url, cookie_file):
     if not cached or time.monotonic() - cached[0] > 300:
         return None
     info = cached[1]
-    expiry = parse_qs(urlparse(info.get('url', '')).query).get('expire', [None])[0]
-    if expiry is not None:
-        try:
-            if int(expiry) <= time.time() + 90:
-                return None
-        except ValueError:
+    media = urlparse(info.get('url') or '')
+    expiry_values = parse_qs(media.query, keep_blank_values=True).get('expire', [])
+    segments = media.path.split('/')
+    expiry_values += [segments[i + 1] if i + 1 < len(segments) else ''
+                      for i, segment in enumerate(segments) if segment == 'expire']
+    try:
+        if any(int(expiry) <= time.time() + 90 for expiry in expiry_values):
             return None
+    except ValueError:
+        return None
     return copy.deepcopy(info)
 
 
@@ -140,18 +146,39 @@ _WEB_EMBEDDED_EXTRACTOR_ARGS = {
 }
 
 
-def _should_try_alternate_player(message):
-    """Player clients can repair format failures, not network or login errors."""
-    lowered = str(message).lower()
-    return not any(marker in lowered for marker in (
-        "timed out",
-        "network is unreachable",
-        "name or service not known",
-        "temporary failure in name resolution",
-        "sign in to confirm",
-        "account cookies are no longer valid",
-        "http error 429",
+def _is_rate_limited(message):
+    return any(marker in str(message).lower() for marker in (
+        "http error 429", "http status 429", "too many requests", "rate limit",
+        "this content isn't available, try again later",
+        "this content isn’t available, try again later",
     ))
+
+
+def _is_transient_network_failure(error):
+    message = str(error).lower()
+    if _is_rate_limited(message) or any(marker in message for marker in (
+            "certificate verify failed", "sign in", "login required", "private video",
+            "account cookies are no longer valid", "video unavailable")):
+        return False
+    return isinstance(error, (TimeoutError, ConnectionError)) or any(
+        marker in message for marker in (
+            "timed out", "connection reset", "connection aborted", "connection refused",
+            "remote end closed", "network is unreachable", "name or service not known",
+            "temporary failure in name resolution", "http error 502", "http error 503",
+            "http error 504", "unexpected eof", "incomplete read",
+        ))
+
+
+def _should_try_alternate_player(error):
+    """Keep network, rate limit and rejected-account errors intact."""
+    message = str(error).lower()
+    return not (
+        _is_transient_network_failure(error) or _is_rate_limited(error)
+        or any(marker in message for marker in (
+            "certificate verify failed", "sign in to confirm", "login required",
+            "account cookies are no longer valid",
+        ))
+    )
 
 
 def _ytmusic_cookie_header(cookie_file):
@@ -596,7 +623,7 @@ def _make_ydl(extra=None, cookie_file=None, logger=None, cancelled=None):
 
 
 def _extract_info(target, extra=None, download=False, cookie_file=None, transform=None,
-                  prefer_guest=False, cancelled=None):
+                  prefer_guest=False, cancelled=None, can_fallback=None):
     """Extract with defaults, cookie-free android_vr, then web_embedded."""
     android_vr = dict(extra or {})
     android_vr["extractor_args"] = _ANDROID_VR_EXTRACTOR_ARGS
@@ -636,7 +663,8 @@ def _extract_info(target, extra=None, download=False, cookie_file=None, transfor
                     "sign in to confirm", "login required", "private video", "age restricted"
                 ))
             )
-            if not guest_auth_failure and not _should_try_alternate_player(f"{message} | {detail}"):
+            if (can_fallback is not None and not can_fallback()) or (
+                    not guest_auth_failure and not _should_try_alternate_player(last_error)):
                 raise last_error
     raise last_error or RuntimeError(f"Could not extract: {target}")
 
@@ -827,12 +855,7 @@ def _stream_payload(info, ydl):
     if requested and isinstance(requested[0], dict):
         selected = requested[0]
     stream_url = selected.get("url") or info.get("url")
-    if not stream_url:
-        formats = info.get("formats") or []
-        if formats:
-            selected = formats[-1] or {}
-            stream_url = selected.get("url")
-    if not stream_url:
+    if not stream_url or not stream_url.startswith(("http://", "https://")):
         raise RuntimeError("YouTube returned no playable stream URL")
 
     raw_headers = selected.get("http_headers") or info.get("http_headers") or {}
@@ -849,6 +872,7 @@ def _stream_payload(info, ydl):
     thumbnail = info.get("thumbnail") or ""
     return {
         "url": stream_url,
+        "protocol": selected.get("protocol") or info.get("protocol") or "",
         "headers": headers,
         "title": info.get("title") or "",
         "artist": info.get("uploader") or info.get("channel") or "",
@@ -857,27 +881,12 @@ def _stream_payload(info, ydl):
 
 
 def get_stream_data(url: str, cookie_file=None, prefer_authenticated=False, cancelled=None) -> str:
-    """
-    Return a URL that just_audio (ExoPlayer) can play and seek through.
-
-    Priority:
-      1. HLS manifest (.m3u8) — ExoPlayer handles seeking natively via
-         the manifest's segment list. Best option for long tracks / podcasts.
-      2. Direct m4a CDN URL — single-stream, supports HTTP range requests
-         so ExoPlayer can seek by byte offset.
-      3. Any bestaudio/best — last resort.
-
-    We request the URL only (no download) using yt-dlp's get_url option.
-    """
-    # Prefer a single non-DRM audio stream. This may be a direct HTTPS URL or
-    # HLS manifest; ExoPlayer handles both. Do not filter to protocol^=http,
-    # because that rejects valid m3u8_native streams before ExoPlayer sees them.
-    # The format expression already has a best-audio/best fallback. Repeating
-    # the complete extractor chain with a second expression doubles the
-    # worst-case playback startup without adding a distinct source.
+    """Return the selected HTTP URL, required headers and transport protocol."""
     opts = {
         "skip_download": True,
-        "format": "bestaudio[has_drm!=true]/best[has_drm!=true]/bestaudio/best",
+        # Prefer a single seekable file and keep HLS as a fallback. Older
+        # extractors may omit has_drm for ordinary media; explicit DRM is excluded.
+        "format": "bestaudio[protocol=https][has_drm!=?true]/bestaudio[has_drm!=?true]/best[has_drm!=?true]",
         "no_playlist": True,
     }
     def prepare(info, ydl):
@@ -917,7 +926,7 @@ def _video_stream_payload(info, ydl):
 
 def get_video_stream_data(url, cookie_file=None, cancelled=None):
     opts = {"skip_download": True, "no_playlist": True,
-            "format": "bestvideo[height<=720][has_drm!=true]+bestaudio[has_drm!=true]/best[height<=720][has_drm!=true]"}
+            "format": "bestvideo[height<=720][has_drm!=?true]+bestaudio[has_drm!=?true]/best[height<=720][has_drm!=?true]"}
     payload, _ = _extract_info(url, opts, cookie_file=cookie_file, transform=_video_stream_payload,
                               prefer_guest=True, cancelled=cancelled)
     return json.dumps(payload, ensure_ascii=False)
@@ -1090,7 +1099,7 @@ def download(url: str, output_dir: str, event_sink, cookie_file=None, include_co
         # Prefer a directly downloadable audio file. HLS/DASH merging would
         # make yt-dlp look for an external ffmpeg binary, which does not exist
         # in the Android Python runtime; Flutter converts the result afterward.
-        "format": ("bestaudio[abr<=96][has_drm!=true]/worstaudio[has_drm!=true]/" if economical else "") + "bestaudio[has_drm!=true]/best[has_drm!=true]",
+        "format": ("bestaudio[abr<=96][has_drm!=?true]/worstaudio[has_drm!=?true]/" if economical else "") + "bestaudio[has_drm!=?true]/best[has_drm!=?true]",
         "continuedl": not economical,
         "outtmpl": output_template,
         "concurrent_fragment_downloads": 4,
@@ -1112,45 +1121,45 @@ def download(url: str, output_dir: str, event_sink, cookie_file=None, include_co
         _check_cancelled(cancelled)
         event_sink.success("progress:0:Finding audio...")
         cached = None if economical else _take_audio_info(url, cookie_file)
-        for attempt in range(2 if cancelled is None else 1):
+        def can_retry():
+            return current_item[0] == 1
+
+        def extract_download():
+            result, _ = _extract_info(url, opts, download=True, cookie_file=cookie_file,
+                                      prefer_guest=True, cancelled=cancelled, can_fallback=can_retry)
+            return result
+
+        for attempt in range(2):
+            _check_cancelled(cancelled)
             try:
                 if cached is not None:
                     try:
                         with _make_ydl(opts, cancelled=cancelled) as ydl:
                             info = ydl.process_ie_result(cached, download=True)
-                    except Exception:
+                    except Exception as error:
                         _check_cancelled(cancelled)
-                        if current_item[0] > 1:
+                        if not can_retry() or _is_rate_limited(error):
                             raise
                         event_sink.success('progress:0:Refreshing audio link...')
-                        # A different extractor client can select another
-                        # encoding. Never append it to a stale cached .part.
+                        # Fresh extraction may select a different encoding.
                         opts['continuedl'] = False
-                        info, _ = _extract_info(url, opts, download=True, cookie_file=cookie_file, prefer_guest=True, cancelled=cancelled)
+                        info = extract_download()
                     finally:
                         cached = None
                 else:
-                    info, _ = _extract_info(url, opts, download=True, cookie_file=cookie_file,
-                                            prefer_guest=True, cancelled=cancelled)
+                    info = extract_download()
                 break
             except Exception as error:
                 _check_cancelled(cancelled)
                 # A failed initial connection is not retried by yt-dlp's media
                 # retries. Retry it once, but never replay completed items or
                 # hammer an account/rate-limit/permanently unavailable error.
-                message = str(error).lower()
-                transient = isinstance(error, (TimeoutError, ConnectionError)) or any(
-                    marker in message for marker in (
-                        "timed out", "connection reset", "connection aborted",
-                        "remote end closed", "network is unreachable",
-                        "temporary failure in name resolution", "http error 502",
-                        "http error 503", "http error 504",
-                    )
-                )
-                if attempt or current_item[0] > 1 or not transient:
+                if attempt or not can_retry() or not _is_transient_network_failure(error):
                     raise
+                # A fresh extractor can select another encoding for the same
+                # filename. Avoid appending bytes to the previous partial file.
+                opts['continuedl'] = False
                 event_sink.success("progress:0:Connection dropped. Retrying...")
-                import time
                 time.sleep(0.5)
         entries = info.get("entries") if info else None
         if entries:

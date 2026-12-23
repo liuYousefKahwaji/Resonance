@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:resonance/models/download_transfer_progress.dart';
+import 'package:resonance/services/download/download_preferences.dart';
 
 void main() {
   test('Windows numeric payload and Android payload share exact units and handle unknowns', () {
@@ -49,6 +50,8 @@ void main() {
             '--ignore-config',
             '--no-cache-dir',
             '--force-generic-extractor',
+            '--format',
+            DownloadPreferences.bestSelector,
             '--no-playlist',
             '--no-warnings',
             '--proxy',

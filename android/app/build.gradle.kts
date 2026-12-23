@@ -89,30 +89,16 @@ dependencies {
     testImplementation("androidx.media3:media3-common:1.4.1") // Match just_audio's processor pipeline.
 }
 
-// ── Chaquopy ──────────────────────────────────────────────────────────────────
-// IMPORTANT: In KTS this MUST be a top-level block — not inside android {} or
-// defaultConfig {}. The old Groovy DSL had python {} inside defaultConfig but
-// KTS requires the top-level chaquopy {} block (new DSL since Chaquopy 13.0).
-//
-// buildPython: Chaquopy needs the same Python version on your build machine
-// as the one it embeds in the APK (default 3.10 for Chaquopy 17.0.0).
-// We try common Windows install paths. If none work, install Python 3.10 from
-// python.org and ensure it's on PATH as "python3.10" or "python".
+// Chaquopy uses Python 3.12 in the APK and needs the same minor version on
+// the build host. CI places it on PATH. Local SDK managers can supply its path
+// through RESONANCE_BUILD_PYTHON.
 chaquopy {
     defaultConfig {
-        // Try to find Python automatically. If build fails with
-        // "Couldn't find Python 3.10", install Python 3.10 from python.org
-        // and either add it to PATH or set buildPython explicitly like:
-        // buildPython = "C:\\Users\\kawa\\AppData\\Local\\Programs\\Python\\Python310\\python.exe"
+        version = "3.12"
+        providers.environmentVariable("RESONANCE_BUILD_PYTHON").orNull?.let { buildPython(it) }
         pip {
-            // Keep Android on the same tested nightly snapshot bundled for
-            // Windows. Plain "yt-dlp" resolves PyPI's latest stable build,
-            // which can lag behind the YouTube extractor fixes we need.
-            install("yt-dlp==2026.8.20.234504.dev0")
-            // The exact EJS version required by the pinned nightly. Cookies
-            // authenticate the request; EJS + QuickJS solve YouTube's player
-            // signature and n challenges for the resulting media formats.
-            install("yt-dlp-ejs==0.8.0")
+            install("yt-dlp==2026.12.12")
+            install("yt-dlp-ejs==0.9.0")
             install("ytmusicapi==1.12.2")
         }
     }
